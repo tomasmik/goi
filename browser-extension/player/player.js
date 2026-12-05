@@ -24,6 +24,7 @@
     emptyOpenVideo: document.getElementById("empty-open-video"),
     emptyOpenFolder: document.getElementById("empty-open-folder"),
     resumeFolder: document.getElementById("resume-folder"),
+    folderFile: document.getElementById("folder-file"),
     captureShortcut: document.getElementById("capture-shortcut"),
     previousVideo: document.getElementById("previous-video"),
     nextVideo: document.getElementById("next-video"),
@@ -620,7 +621,7 @@
 
   async function chooseFolder() {
     if (typeof globalThis.showDirectoryPicker !== "function") {
-      showStatus(elements.pageStatus, "This browser can't open folders.", true);
+      elements.folderFile.click();
       return;
     }
     let directory;
@@ -687,29 +688,34 @@
 
   async function openFolder(directory) {
     showStatus(elements.pageStatus, "Reading " + directory.name + "…", false);
-    const videos = [];
-    const subtitles = [];
+    const files = [];
     try {
       for await (const handle of directory.values()) {
-        if (handle.kind !== "file") {
-          continue;
-        }
-        if (playerFolder.isVideoName(handle.name)) {
-          videos.push(await handle.getFile());
-        } else if (playerFolder.isSubtitleName(handle.name)) {
-          subtitles.push(await handle.getFile());
+        if (handle.kind === "file" && (playerFolder.isVideoName(handle.name) || playerFolder.isSubtitleName(handle.name))) {
+          files.push(await handle.getFile());
         }
       }
     } catch (_error) {
       showStatus(elements.pageStatus, "Could not read " + directory.name + ".", true);
       return;
     }
+    useFolder(directory.name, files, directory);
+  }
+
+  function useFolder(name, files, directory) {
+    const videos = files.filter(function (file) { return playerFolder.isVideoName(file.name); });
     if (!videos.length) {
-      showStatus(elements.pageStatus, "No videos in " + directory.name + ".", true);
+      showStatus(elements.pageStatus, "No videos in " + name + ".", true);
       return;
     }
-    folder = { name: directory.name, videos: playerFolder.sortByName(videos), subtitles };
-    folderHandleStore("readwrite", function (store) { return store.put(directory, "folder"); }).catch(function () {});
+    folder = {
+      name,
+      videos: playerFolder.sortByName(videos),
+      subtitles: files.filter(function (file) { return playerFolder.isSubtitleName(file.name); })
+    };
+    if (directory) {
+      folderHandleStore("readwrite", function (store) { return store.put(directory, "folder"); }).catch(function () {});
+    }
     showStatus(elements.pageStatus, "", false);
     folderIndex = folder.videos.findIndex(function (video) {
       return fileIdentity(video) === videoIdentity;
@@ -2384,6 +2390,14 @@
       elements.videoFile.click();
     });
     elements.emptyOpenFolder.addEventListener("click", chooseFolder);
+    elements.folderFile.addEventListener("change", function () {
+      const files = Array.from(elements.folderFile.files || []);
+      elements.folderFile.value = "";
+      if (files.length) {
+        const name = files[0].webkitRelativePath.split("/")[0];
+        useFolder(name, files.filter(function (file) { return file.webkitRelativePath.split("/").length === 2; }));
+      }
+    });
     elements.resumeFolder.addEventListener("click", resumeFolder);
     elements.chooseFolder.addEventListener("click", chooseFolder);
     elements.previousVideo.addEventListener("click", function () { skipVideo(-1); });
@@ -2451,7 +2465,9 @@
         if (directory) {
           openFolder(directory);
         } else {
-          showStatus(elements.videoStatus, "Drop a video, a folder, or an SRT, VTT, ASS, or SSA subtitle file.", true);
+          showStatus(elements.videoStatus, handles.length
+            ? "Drop a video, a folder, or an SRT, VTT, ASS, or SSA subtitle file."
+            : "Drop a video or an SRT, VTT, ASS, or SSA subtitle file. Use Open folder for folders.", true);
         }
       });
     });
