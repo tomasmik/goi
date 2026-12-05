@@ -647,7 +647,11 @@
       option.selected = track.number === activeAudioTrackNumber;
       return option;
     }));
-    elements.audioTrackControls.hidden = audioTracks.length < 2;
+    if (!audioTracks.length) {
+      elements.audioTrack.appendChild(new Option("Default audio"));
+    }
+    elements.audioTrack.disabled = audioTracks.length < 2;
+    elements.audioTrackControls.hidden = !videoIdentity;
   }
 
   function switchAudioTrack(trackNumber) {
@@ -688,7 +692,11 @@
       option.selected = track.id === activeSubtitleTrackID;
       elements.subtitleTrack.appendChild(option);
     });
-    elements.subtitleTrackControls.hidden = subtitleTracks.length === 0;
+    if (!subtitleTracks.length) {
+      elements.subtitleTrack.appendChild(new Option("No subtitles"));
+    }
+    elements.subtitleTrack.disabled = subtitleTracks.length === 0;
+    elements.subtitleTrackControls.hidden = subtitleTracks.length === 0 && !videoIdentity;
     elements.subtitleTrackRemove.disabled = subtitleTracks.length === 0;
   }
 
