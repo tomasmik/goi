@@ -29,12 +29,15 @@
           <label class="visually-hidden" for="audio-track">Audio track</label>
           <select id="audio-track" aria-label="Audio track"></select>
         </div>
-        <div class="file-summary" aria-live="polite">
-          <span id="video-name">No video</span>
+        <div class="file-summary">
+          <button id="previous-video" class="icon-button skip-video" type="button" aria-label="Previous video" title="Previous video (Shift+P)" hidden>‹</button>
+          <span id="video-name" aria-live="polite">No video</span>
+          <button id="next-video" class="icon-button skip-video" type="button" aria-label="Next video" title="Next video (Shift+N)" hidden>›</button>
         </div>
       </div>
 
       <nav class="workspace-actions" aria-label="Player tools">
+        <button type="button" data-panel-target="folder" data-short="Files" aria-controls="workspace-panel" aria-expanded="false" hidden>Folder</button>
         <button type="button" data-panel-target="transcript" data-short="Lines" aria-controls="workspace-panel" aria-expanded="false" hidden>Transcript</button>
         <button type="button" data-panel-target="capture" data-short="Mine" aria-controls="workspace-panel" aria-expanded="false" hidden>Mine</button>
         <button type="button" data-panel-target="settings" data-short="Display" aria-controls="workspace-panel" aria-expanded="false" hidden>Subtitles</button>
@@ -56,8 +59,12 @@
             <div id="video-empty" class="video-empty">
               <span class="empty-mark" aria-hidden="true">▶</span>
               <strong>No video selected</strong>
-              <button id="empty-open-video" class="primary empty-open" type="button">Open video</button>
-              <small id="drop-help">Drop a video here. Add an SRT, VTT, ASS, or SSA file for subtitles and mining. Text subtitles inside MKV files are added automatically. Files stay in this tab.</small>
+              <button id="resume-folder" class="primary empty-open" type="button" hidden></button>
+              <div class="empty-actions">
+                <button id="empty-open-video" class="primary empty-open" type="button">Open video</button>
+                <button id="empty-open-folder" class="empty-open" type="button">Open folder</button>
+              </div>
+              <small id="drop-help">Drop a video or a folder here. Subtitle files named like the video and text subtitles inside MKV files load automatically, or add an SRT, VTT, ASS, or SSA file. Files stay in this tab.</small>
             </div>
             <div id="subtitle-overlay" class="subtitle-overlay" aria-label="Goi subtitles"></div>
             <aside id="word-lookup" class="word-lookup" aria-label="Dictionary lookup" hidden>
@@ -72,6 +79,7 @@
               </div>
             </aside>
             <button id="fullscreen" class="fullscreen-button" type="button" disabled>Full screen</button>
+            <button id="up-next" class="up-next" type="button" hidden>Next <span id="up-next-name"></span> ›</button>
           </div>
           <p id="video-status" class="video-status" role="status" aria-live="polite"></p>
         </section>
@@ -81,6 +89,17 @@
             <strong id="panel-title">Transcript</strong>
             <button id="panel-close" class="icon-button" type="button" aria-label="Close player tools">×</button>
           </header>
+
+          <section id="folder-panel" class="panel-view folder-panel" data-player-panel="folder" aria-labelledby="folder-heading" hidden>
+            <div class="section-heading">
+              <div>
+                <h2 id="folder-heading">No folder</h2>
+                <p id="folder-summary"></p>
+              </div>
+              <button id="choose-folder" type="button">Open folder</button>
+            </div>
+            <ol id="folder-videos" class="folder-videos"></ol>
+          </section>
 
           <section id="transcript-panel" class="panel-view transcript-card" data-player-panel="transcript" aria-labelledby="transcript-heading">
             <div class="section-heading transcript-heading">
@@ -239,6 +258,18 @@
                 </fieldset>
               </div>
             </section>
+
+            <section class="shortcuts-card" aria-labelledby="shortcuts-heading">
+              <h2 id="shortcuts-heading">Keyboard</h2>
+              <dl class="shortcut-list">
+                <dt><kbd>Space</kbd></dt><dd>Play or pause</dd>
+                <dt><kbd>A</kbd> <kbd>D</kbd> or <kbd>←</kbd> <kbd>→</kbd></dt><dd>Previous or next line</dd>
+                <dt><kbd>R</kbd></dt><dd>Replay current line</dd>
+                <dt><kbd>Shift+P</kbd> <kbd>Shift+N</kbd></dt><dd>Previous or next video in the folder</dd>
+                <dt><kbd id="capture-shortcut">Alt+Shift+G</kbd></dt><dd>Mine the selected or current line</dd>
+                <dt><kbd>Esc</kbd></dt><dd>Close lookup or panel</dd>
+              </dl>
+            </section>
           </section>
         </aside>
       </section>
@@ -256,6 +287,7 @@
     <script src="player-transcript.js"></script>
     <script src="player-state.js"></script>
     <script src="player-mkv.js"></script>
+    <script src="player-folder.js"></script>
     <script src="player.js"></script>
   </body>
 </html>

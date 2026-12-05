@@ -97,8 +97,9 @@ h2 {
   min-width: 0;
   min-height: 58px;
   flex: 0 0 auto;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 12px;
+  gap: 6px 12px;
   padding: 8px 12px;
   border-bottom: 1px solid #282e36;
   background: #11151a;
@@ -130,6 +131,7 @@ h2 {
 .source-controls {
   display: flex;
   min-width: 0;
+  flex-wrap: wrap;
   align-items: center;
   gap: 7px;
 }
@@ -178,6 +180,14 @@ h2 {
   overflow: hidden;
   min-width: 0;
   text-overflow: ellipsis;
+}
+
+.skip-video {
+  width: 26px;
+  min-height: 26px;
+  flex-shrink: 0;
+  font-size: 20px;
+  line-height: 1;
 }
 
 .workspace-actions {
@@ -329,6 +339,13 @@ main {
   color: #97a2ad;
   font-size: 12px;
   line-height: 1.45;
+}
+
+.empty-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 10px;
 }
 
 .empty-open {
@@ -582,6 +599,82 @@ main {
 
 .video-status.error {
   color: #ff9ba4;
+}
+
+.up-next {
+  position: absolute;
+  z-index: 6;
+  right: 16px;
+  bottom: 64px;
+  max-width: min(60%, 420px);
+  min-height: 38px;
+  padding: 8px 14px;
+  border-color: var(--coral);
+  background: rgb(15 18 24 / 86%);
+  color: #fff;
+  font-size: 12px;
+}
+
+.up-next:not([hidden]) {
+  display: flex;
+  gap: 6px;
+}
+
+.up-next span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.folder-videos {
+  display: grid;
+  gap: 2px;
+  margin: 12px 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.folder-video {
+  position: relative;
+  display: grid;
+  width: 100%;
+  overflow: hidden;
+  justify-items: start;
+  gap: 2px;
+  padding: 8px 10px;
+  border-color: transparent;
+  background: transparent;
+  font-weight: 500;
+  text-align: left;
+}
+
+.folder-video[aria-current] {
+  background: color-mix(in srgb, var(--teal) 22%, transparent);
+  box-shadow: inset 4px 0 0 var(--teal);
+}
+
+.folder-video::after {
+  position: absolute;
+  bottom: 0;
+  left: 0;
+  width: calc(var(--progress, 0) * 100%);
+  height: 2px;
+  background: var(--teal);
+  content: "";
+  opacity: 0.7;
+}
+
+.folder-video-name {
+  overflow-wrap: anywhere;
+}
+
+.folder-video-meta {
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.folder-video-meta:empty {
+  display: none;
 }
 
 .workspace-panel {
@@ -1035,6 +1128,42 @@ main {
   margin-top: 12px;
 }
 
+.shortcuts-card {
+  padding-top: 20px;
+  border-top: 1px solid var(--line);
+}
+
+.shortcut-list {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: 8px 14px;
+  margin: 12px 0 0;
+  align-items: center;
+  font-size: 12px;
+}
+
+.shortcut-list dt {
+  color: var(--muted);
+}
+
+.shortcut-list dd {
+  margin: 0;
+}
+
+.shortcut-list kbd {
+  display: inline-block;
+  min-width: 22px;
+  padding: 2px 6px;
+  border: 1px solid var(--line);
+  border-bottom-width: 2px;
+  border-radius: 5px;
+  font-family: inherit;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.4;
+  text-align: center;
+}
+
 .timing-controls label {
   display: flex;
   flex: 1 1 120px;
@@ -1178,7 +1307,7 @@ legend {
     row-gap: 6px;
   }
 
-  .file-summary,
+  #video-name,
   .page-status {
     display: none;
   }
@@ -1252,11 +1381,12 @@ legend {
     height: 32px;
   }
 
-  .file-summary {
+  #video-name {
     display: none;
   }
 
   .subtitle-track-controls {
+    min-width: min-content;
     flex: 1 1 120px;
   }
 

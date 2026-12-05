@@ -10,7 +10,7 @@
 
   function create(storage, options = {}) {
     const key = options.key || "goiLocalPlayerMediaStateV1";
-    const limit = Number.isSafeInteger(options.limit) && options.limit > 0 ? options.limit : 20;
+    const limit = Number.isSafeInteger(options.limit) && options.limit > 0 ? options.limit : 200;
     const clampOffset = typeof options.clampOffset === "function"
       ? options.clampOffset
       : function (value) { return Number(value) || 0; };
@@ -27,12 +27,15 @@
     function get(identity) {
       const saved = readAll()[identity];
       const value = saved && typeof saved === "object" && !Array.isArray(saved) ? saved : {};
-      const playbackSeconds = Number(value.playbackSeconds);
+      const positive = function (number) {
+        return Number.isFinite(Number(number)) && Number(number) > 0 ? Number(number) : 0;
+      };
       return {
         offsetMs: clampOffset(value.offsetMs || 0),
-        playbackSeconds: Number.isFinite(playbackSeconds) && playbackSeconds > 0
-          ? playbackSeconds
-          : 0
+        playbackSeconds: positive(value.playbackSeconds),
+        durationSeconds: positive(value.durationSeconds),
+        watched: value.watched === true,
+        updatedAt: positive(value.updatedAt)
       };
     }
 

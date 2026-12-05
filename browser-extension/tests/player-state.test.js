@@ -21,14 +21,18 @@ test("loads bounded player timing from valid storage", function () {
     key,
     clampOffset(value) { return Math.min(1000, Number(value) || 0); }
   });
-  assert.deepEqual(state.get("video"), { offsetMs: 1000, playbackSeconds: 12.5 });
+  assert.deepEqual(state.get("video"), {
+    offsetMs: 1000, playbackSeconds: 12.5, durationSeconds: 0, watched: false, updatedAt: 0
+  });
 });
 
 test("ignores corrupt state and keeps only recent object entries", function () {
   const key = "state";
   const store = storage({ [key]: "not json" });
   const state = playerState.create(store, { key, limit: 2 });
-  assert.deepEqual(state.get("video"), { offsetMs: 0, playbackSeconds: 0 });
+  assert.deepEqual(state.get("video"), {
+    offsetMs: 0, playbackSeconds: 0, durationSeconds: 0, watched: false, updatedAt: 0
+  });
 
   state.update("one", "one.mp4", { playbackSeconds: 1 });
   state.update("two", "two.mp4", { playbackSeconds: 2 });

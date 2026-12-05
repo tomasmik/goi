@@ -9,6 +9,7 @@
   const playerTranscriptModel = globalThis.GoiExtension.playerTranscript;
   const playerStateModel = globalThis.GoiExtension.playerState;
   const playerMkv = globalThis.GoiExtension.playerMkv;
+  const playerFolder = globalThis.GoiExtension.playerFolder;
   const dictionaryClient = globalThis.GoiExtension.dictionaryClient;
   const dictionaryRenderer = globalThis.GoiExtension.dictionaryView;
   const translationModel = globalThis.GoiExtension.translation;
@@ -21,6 +22,17 @@
     pageStatus: document.getElementById("page-status"),
     videoFile: document.getElementById("video-file"),
     emptyOpenVideo: document.getElementById("empty-open-video"),
+    emptyOpenFolder: document.getElementById("empty-open-folder"),
+    resumeFolder: document.getElementById("resume-folder"),
+    captureShortcut: document.getElementById("capture-shortcut"),
+    previousVideo: document.getElementById("previous-video"),
+    nextVideo: document.getElementById("next-video"),
+    upNext: document.getElementById("up-next"),
+    upNextName: document.getElementById("up-next-name"),
+    chooseFolder: document.getElementById("choose-folder"),
+    folderHeading: document.getElementById("folder-heading"),
+    folderSummary: document.getElementById("folder-summary"),
+    folderVideos: document.getElementById("folder-videos"),
     subtitleFile: document.getElementById("subtitle-file"),
     subtitleTrackControls: document.getElementById("subtitle-track-controls"),
     subtitleTrack: document.getElementById("subtitle-track"),
@@ -94,6 +106,7 @@
   const panelButtons = Array.from(document.querySelectorAll("[data-panel-target]"));
   const panelViews = Array.from(document.querySelectorAll("[data-player-panel]"));
   const panelTitles = {
+    folder: "Folder",
     transcript: "Transcript",
     capture: "Mine",
     settings: "Subtitle settings"
@@ -126,6 +139,9 @@
   let videoURL = "";
   let videoFileName = "";
   let videoIdentity = "";
+  let folder = null;
+  let savedFolderHandle = null;
+  let folderIndex = -1;
   let savedOffsetMs = 0;
   let savedPlaybackSeconds = 0;
   let playbackRestored = false;
@@ -204,6 +220,9 @@
     elements.workspacePanel.hidden = false;
     elements.viewerShell.classList.add("panel-open");
     elements.panelTitle.textContent = panelTitles[name];
+    if (name === "folder") {
+      renderFolder();
+    }
     panelViews.forEach(function (view) {
       view.hidden = view.dataset.playerPanel !== name;
     });
@@ -531,9 +550,19 @@
     elements.video.load();
     videoDurationMs = null;
     videoFileName = String(file.name || "Local video");
-    videoIdentity = [videoFileName, file.size, file.lastModified].join(":");
+    videoIdentity = fileIdentity(file);
+    const folderOffsetMs = folderIndex >= 0 ? offsetMs : 0;
+    folderIndex = folder ? folder.videos.findIndex(function (video) {
+      return fileIdentity(video) === videoIdentity;
+    }) : -1;
+    const sidecars = folderIndex >= 0 ? playerFolder.sidecarsFor(file.name, folder.subtitles) : null;
+    elements.upNext.hidden = true;
+    updateFolderUI();
     const savedState = playerState.get(videoIdentity);
     savedOffsetMs = savedState.offsetMs;
+    if (folderIndex >= 0 && !savedState.updatedAt && folderOffsetMs) {
+      saveOffset(folderOffsetMs);
+    }
     savedPlaybackSeconds = savedState.playbackSeconds;
     playbackRestored = false;
     lastSavedPlaybackBucket = -1;
@@ -550,9 +579,10 @@
     containerInfo = null;
     activeAudioTrackNumber = undefined;
     updateAudioTrackControls();
-    const embeddedWasActive = Boolean(activeSubtitleTrack()?.embedded);
-    subtitleTracks = subtitleTracks.filter(function (track) { return !track.embedded; });
-    if (embeddedWasActive) {
+    const keepTrack = function (track) { return !sidecars && !track.embedded; };
+    const activeTrackDropped = Boolean(activeSubtitleTrack()) && !keepTrack(activeSubtitleTrack());
+    subtitleTracks = subtitleTracks.filter(keepTrack);
+    if (activeTrackDropped) {
       activeSubtitleTrackID = undefined;
       if (subtitleTracks.length) {
         activateSubtitleTrack(subtitleTracks[0].id, false);
@@ -577,16 +607,205 @@
       handleVideoError("Chrome could not open that file. Choose another video.");
       return;
     }
-    readContainerTracks(file);
+    containerScan = new AbortController();
+    if (sidecars) {
+      readSubtitleFiles(sidecars, { embedded: true, signal: containerScan.signal });
+    }
+    readContainerTracks(file, containerScan);
+  }
+
+  function fileIdentity(file) {
+    return [String(file.name || "Local video"), file.size, file.lastModified].join(":");
+  }
+
+  async function chooseFolder() {
+    if (typeof globalThis.showDirectoryPicker !== "function") {
+      showStatus(elements.pageStatus, "This browser can't open folders.", true);
+      return;
+    }
+    let directory;
+    try {
+      directory = await globalThis.showDirectoryPicker({ id: "goi-player-videos" });
+    } catch (error) {
+      if (error?.name !== "AbortError") {
+        showStatus(elements.pageStatus, "Could not open that folder.", true);
+      }
+      return;
+    }
+    await openFolder(directory);
+  }
+
+  function folderHandleStore(mode, action) {
+    return new Promise(function (resolve, reject) {
+      const open = indexedDB.open("goiLocalPlayer", 1);
+      open.onupgradeneeded = function () {
+        open.result.createObjectStore("handles");
+      };
+      open.onerror = function () {
+        reject(open.error);
+      };
+      open.onsuccess = function () {
+        const database = open.result;
+        const transaction = database.transaction("handles", mode);
+        const request = action(transaction.objectStore("handles"));
+        transaction.oncomplete = function () {
+          database.close();
+          resolve(request.result);
+        };
+        transaction.onerror = transaction.onabort = function () {
+          database.close();
+          reject(transaction.error);
+        };
+      };
+    });
+  }
+
+  async function showResumeFolder() {
+    try {
+      savedFolderHandle = await folderHandleStore("readonly", function (store) { return store.get("folder"); });
+    } catch (_error) {
+      return;
+    }
+    if (savedFolderHandle) {
+      elements.resumeFolder.textContent = "Continue " + savedFolderHandle.name;
+      elements.resumeFolder.hidden = false;
+      elements.emptyOpenVideo.classList.remove("primary");
+    }
+  }
+
+  async function resumeFolder() {
+    try {
+      if (await savedFolderHandle.requestPermission({ mode: "read" }) !== "granted") {
+        return;
+      }
+    } catch (_error) {
+      showStatus(elements.pageStatus, "Could not reopen " + savedFolderHandle.name + ".", true);
+      return;
+    }
+    await openFolder(savedFolderHandle);
+  }
+
+  async function openFolder(directory) {
+    showStatus(elements.pageStatus, "Reading " + directory.name + "…", false);
+    const videos = [];
+    const subtitles = [];
+    try {
+      for await (const handle of directory.values()) {
+        if (handle.kind !== "file") {
+          continue;
+        }
+        if (playerFolder.isVideoName(handle.name)) {
+          videos.push(await handle.getFile());
+        } else if (playerFolder.isSubtitleName(handle.name)) {
+          subtitles.push(await handle.getFile());
+        }
+      }
+    } catch (_error) {
+      showStatus(elements.pageStatus, "Could not read " + directory.name + ".", true);
+      return;
+    }
+    if (!videos.length) {
+      showStatus(elements.pageStatus, "No videos in " + directory.name + ".", true);
+      return;
+    }
+    folder = { name: directory.name, videos: playerFolder.sortByName(videos), subtitles };
+    folderHandleStore("readwrite", function (store) { return store.put(directory, "folder"); }).catch(function () {});
+    showStatus(elements.pageStatus, "", false);
+    folderIndex = folder.videos.findIndex(function (video) {
+      return fileIdentity(video) === videoIdentity;
+    });
+    if (folderIndex >= 0) {
+      updateFolderUI();
+      updateCueAvailability();
+    } else {
+      replaceVideo(folder.videos[playerFolder.resumeIndex(folder.videos.map(function (video) {
+        return playerState.get(fileIdentity(video));
+      }))]);
+    }
+    showPanel("folder");
+  }
+
+  function playFolderVideo(index, autoplay) {
+    const file = folder?.videos[index];
+    if (!file || index === folderIndex) {
+      return;
+    }
+    replaceVideo(file);
+    if (autoplay) {
+      elements.video.play().catch(function () {});
+    }
+  }
+
+  function skipVideo(direction) {
+    if (folderIndex >= 0) {
+      playFolderVideo(folderIndex + direction, !elements.video.paused || elements.video.ended);
+    }
+  }
+
+  function updateFolderUI() {
+    const inFolder = folderIndex >= 0;
+    elements.previousVideo.hidden = !inFolder;
+    elements.nextVideo.hidden = !inFolder;
+    elements.previousVideo.disabled = folderIndex <= 0;
+    elements.nextVideo.disabled = !inFolder || folderIndex >= folder.videos.length - 1;
+    if (workspaceRuntime.activePanel === "folder") {
+      renderFolder();
+    }
+  }
+
+  function folderVideoMeta(file, state, index) {
+    const parts = [];
+    if (index === folderIndex) {
+      parts.push("Playing");
+    } else if (state.watched) {
+      parts.push("Watched");
+    } else if (state.playbackSeconds && state.durationSeconds) {
+      parts.push(Math.max(1, Math.round((state.durationSeconds - state.playbackSeconds) / 60)) + " min left");
+    }
+    if (playerFolder.sidecarsFor(file.name, folder.subtitles).length) {
+      parts.push("Subtitles");
+    }
+    return parts.join(" · ");
+  }
+
+  function renderFolder() {
+    elements.folderHeading.textContent = folder ? folder.name : "No folder";
+    elements.folderSummary.textContent = folder
+      ? folder.videos.length + (folder.videos.length === 1 ? " video" : " videos")
+      : "Open the folder with your videos to skip between them. Subtitle files named like a video load with it.";
+    elements.chooseFolder.textContent = folder ? "Change" : "Open folder";
+    elements.folderVideos.replaceChildren(...(folder ? folder.videos : []).map(function (file, index) {
+      const state = playerState.get(fileIdentity(file));
+      const progress = state.watched ? 1 : state.durationSeconds
+        ? Math.min(1, state.playbackSeconds / state.durationSeconds)
+        : 0;
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = "folder-video";
+      button.dataset.index = String(index);
+      button.style.setProperty("--progress", String(progress));
+      if (index === folderIndex) {
+        button.setAttribute("aria-current", "true");
+      }
+      const name = document.createElement("span");
+      name.className = "folder-video-name";
+      name.textContent = file.name;
+      const meta = document.createElement("span");
+      meta.className = "folder-video-meta";
+      meta.textContent = folderVideoMeta(file, state, index);
+      button.append(name, meta);
+      const item = document.createElement("li");
+      item.appendChild(button);
+      return item;
+    }));
+    elements.folderVideos.querySelector("[aria-current]")?.scrollIntoView({ block: "nearest" });
   }
 
   function trackLabel(track) {
     return [track.name, track.language === "und" ? "" : track.language].filter(Boolean).join(" · ");
   }
 
-  async function readContainerTracks(file) {
-    const scan = new AbortController();
-    containerScan = scan;
+  async function readContainerTracks(file, scan) {
     let info;
     try {
       info = await playerMkv.readInfo(file);
@@ -892,6 +1111,10 @@
   function updateCueAvailability() {
     panelButtons.forEach(function (button) {
       const needsSubtitles = button.dataset.panelTarget === "transcript" || button.dataset.panelTarget === "capture";
+      if (button.dataset.panelTarget === "folder") {
+        button.hidden = !folder && !videoIdentity;
+        return;
+      }
       button.hidden = needsSubtitles ? cues.length === 0 : !videoReady && cues.length === 0;
       button.disabled = needsSubtitles && cues.length === 0;
     });
@@ -1143,6 +1366,21 @@
     const effective = effectiveTimes(cue);
     const maximum = videoDurationMs === null ? Infinity : Math.max(0, videoDurationMs - 1);
     elements.video.currentTime = Math.min(maximum, Math.max(0, effective.startMs)) / 1000;
+  }
+
+  function replayLine() {
+    const nowMs = currentTimeMs();
+    const cue = cues.filter(captureEligible).findLast(function (candidate) {
+      return effectiveTimes(candidate).startMs <= nowMs + 50;
+    });
+    if (!cue) {
+      return false;
+    }
+    seekCue(cue);
+    if (elements.video.paused) {
+      togglePlayback();
+    }
+    return true;
   }
 
   function stepLine(direction) {
@@ -1935,6 +2173,9 @@
     videoDurationMs = Number.isFinite(elements.video.duration) && elements.video.duration > 0
       ? Math.round(elements.video.duration * 1000)
       : null;
+    if (videoDurationMs !== null) {
+      saveMediaState({ durationSeconds: videoDurationMs / 1000 });
+    }
     if (!playbackRestored) {
       playbackRestored = true;
       const endMargin = Math.min(10, Math.max(0.25, elements.video.duration * 0.02));
@@ -2102,12 +2343,12 @@
         return;
       }
       const key = event.key.length === 1 ? event.key.toLocaleLowerCase() : event.key;
-      const direction = { a: -1, ArrowLeft: -1, d: 1, ArrowRight: 1 }[key];
-      if (!direction || event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey ||
+      const direction = { a: -1, ArrowLeft: -1, d: 1, ArrowRight: 1, r: 0 }[key];
+      if (direction === undefined || event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey ||
           event.target.closest?.("input, textarea, select, [contenteditable]")) {
         return;
       }
-      if (stepLine(direction)) {
+      if (direction === 0 ? replayLine() : stepLine(direction)) {
         event.preventDefault();
       }
     }, true);
@@ -2142,6 +2383,27 @@
     elements.emptyOpenVideo.addEventListener("click", function () {
       elements.videoFile.click();
     });
+    elements.emptyOpenFolder.addEventListener("click", chooseFolder);
+    elements.resumeFolder.addEventListener("click", resumeFolder);
+    elements.chooseFolder.addEventListener("click", chooseFolder);
+    elements.previousVideo.addEventListener("click", function () { skipVideo(-1); });
+    elements.nextVideo.addEventListener("click", function () { skipVideo(1); });
+    elements.upNext.addEventListener("click", function () { skipVideo(1); });
+    elements.folderVideos.addEventListener("click", function (event) {
+      const button = event.target.closest(".folder-video");
+      if (button) {
+        playFolderVideo(Number(button.dataset.index), true);
+      }
+    });
+    document.addEventListener("keydown", function (event) {
+      const direction = { N: 1, P: -1 }[event.key];
+      if (!direction || event.repeat || folderIndex < 0 || !event.shiftKey || event.altKey || event.ctrlKey || event.metaKey ||
+          event.target.closest?.("input, textarea, select, [contenteditable]")) {
+        return;
+      }
+      event.preventDefault();
+      skipVideo(direction);
+    });
     elements.subtitleFile.addEventListener("change", function () {
       const files = Array.from(elements.subtitleFile.files || []);
       elements.subtitleFile.value = "";
@@ -2167,21 +2429,31 @@
       });
     });
     elements.videoStage.addEventListener("drop", function (event) {
+      const handles = Array.from(event.dataTransfer?.items || [])
+        .filter(function (item) { return item.kind === "file" && item.getAsFileSystemHandle; })
+        .map(function (item) { return item.getAsFileSystemHandle().catch(function () { return null; }); });
       const subtitleFiles = [];
       let videoFile;
       Array.from(event.dataTransfer?.files || []).forEach(function (file) {
-        const name = String(file.name || "").toLocaleLowerCase();
-        if (/\.(?:srt|vtt|ass|ssa)$/u.test(name)) {
+        if (playerFolder.isSubtitleName(file.name)) {
           subtitleFiles.push(file);
-        } else if (!videoFile && (file.type.startsWith("video/") || /\.(?:mp4|m4v|webm|mkv|mov|ogv|avi)$/u.test(name))) {
+        } else if (!videoFile && (file.type.startsWith("video/") || playerFolder.isVideoName(file.name))) {
           videoFile = file;
         }
       });
       if (videoFile) replaceVideo(videoFile);
       readSubtitleFiles(subtitleFiles);
-      if (!videoFile && !subtitleFiles.length) {
-        showStatus(elements.videoStatus, "Drop a video or an SRT, VTT, ASS, or SSA subtitle file.", true);
+      if (videoFile || subtitleFiles.length) {
+        return;
       }
+      Promise.all(handles).then(function (resolved) {
+        const directory = resolved.find(function (handle) { return handle?.kind === "directory"; });
+        if (directory) {
+          openFolder(directory);
+        } else {
+          showStatus(elements.videoStatus, "Drop a video, a folder, or an SRT, VTT, ASS, or SSA subtitle file.", true);
+        }
+      });
     });
   }
 
@@ -2338,6 +2610,7 @@
     elements.video.addEventListener("durationchange", handleVideoMetadata);
     elements.video.addEventListener("error", handleVideoError);
     elements.video.addEventListener("playing", function () {
+      elements.upNext.hidden = true;
       lookupRuntime.hoverPausedVideo = false;
       lookupRuntime.hoverPauseLocked = false;
       playbackDiscontinuity = previousVideoMs === null;
@@ -2369,6 +2642,10 @@
     elements.video.addEventListener("ended", function () {
       cancelPlaybackFrame();
       savePlaybackPosition(true);
+      saveMediaState({ watched: true });
+      const upNext = folderIndex >= 0 ? folder.videos[folderIndex + 1] : null;
+      elements.upNext.hidden = !upNext;
+      elements.upNextName.textContent = upNext ? upNext.name : "";
       updatePlayback(false);
     });
     elements.video.addEventListener("emptied", function () {
@@ -2455,6 +2732,11 @@
     updateCoverageUI();
     renderTranscript();
     updateBatchButton();
+    showResumeFolder();
+    chrome.commands?.getAll?.().then(function (commands) {
+      const capture = commands.find(function (command) { return command.name === "capture-selection"; });
+      elements.captureShortcut.textContent = capture?.shortcut || "Not set";
+    }).catch(function () {});
     await Promise.all([refreshConnection(), loadSettings()]);
   }
 
