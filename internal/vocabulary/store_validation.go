@@ -3,21 +3,17 @@ package vocabulary
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"strings"
-	"unicode"
-	"unicode/utf8"
 
+	"github.com/tomasmik/goi/internal/inputcheck"
 	"github.com/tomasmik/goi/internal/kana"
 	"github.com/tomasmik/goi/internal/media"
 	"github.com/tomasmik/goi/internal/textnorm"
 )
 
-func validateInputForUpdate(input CreateInput, allowSparse bool) (validatedInput, error) {
-	return validateInputMode(input, allowSparse)
-}
-
-func validateInputMode(input CreateInput, allowSparse bool) (validatedInput, error) {
+func validateInput(input CreateInput, allowSparse bool) (validatedInput, error) {
 	expression, err := cleanInputText(input.Expression, maxExpressionRunes, "expression", false)
 	if err != nil {
 		return validatedInput{}, err
@@ -80,25 +76,14 @@ func validateInputMode(input CreateInput, allowSparse bool) (validatedInput, err
 }
 
 func cleanInputText(value string, maxRunes int, name string, multiline bool) (string, error) {
-	if !utf8.ValidString(value) {
-		return "", validationError(name + " must be valid UTF-8")
+	cleaned, err := inputcheck.Text(value, maxRunes, name)
+	if err == nil && !multiline && strings.ContainsAny(cleaned, "\n\t") {
+		err = errors.New(name + " contains a control character")
 	}
-	value = strings.ReplaceAll(value, "\r\n", "\n")
-	value = strings.ReplaceAll(value, "\r", "\n")
-	value = strings.TrimSpace(value)
-	for _, character := range value {
-		if !unicode.IsControl(character) {
-			continue
-		}
-		if multiline && (character == '\n' || character == '\t') {
-			continue
-		}
-		return "", validationError(name + " contains a control character")
+	if err != nil {
+		return "", validationError(err.Error())
 	}
-	if utf8.RuneCountInString(value) > maxRunes {
-		return "", validationError(fmt.Sprintf("%s must be at most %d characters", name, maxRunes))
-	}
-	return value, nil
+	return cleaned, nil
 }
 
 func insertVocabularyText(ctx context.Context, tx *sql.Tx, id int64, input validatedInput) error {

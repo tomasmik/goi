@@ -82,7 +82,7 @@ func (h *Handler) ReviewScheduleRedirect(w http.ResponseWriter, r *http.Request)
 	date := chi.URLParam(r, "date")
 	_, err := time.Parse("2006-01-02", date)
 	if err != nil {
-		h.renderer.NotFound(w, internalweb.NotFoundPage{
+		h.renderer.NotFound(w, internalweb.MessagePage{
 			Title:       "Page not found",
 			Heading:     "Page not found",
 			Message:     "This review schedule link is not valid.",

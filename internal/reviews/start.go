@@ -11,7 +11,7 @@ import (
 	"unicode"
 
 	"github.com/tomasmik/goi/internal/sqlvalue"
-	"github.com/tomasmik/goi/internal/studyerror"
+	"github.com/tomasmik/goi/internal/usererror"
 )
 
 const normalSessionLimit = 20
@@ -58,7 +58,7 @@ func (s *Store) StartNormal(ctx context.Context, limit int) (int64, error) {
 	case "random":
 		orderBy = "RANDOM()"
 	}
-	rows, err := s.db.QueryContext(ctx, `
+	ids, err := sqlvalue.QueryColumn[int64](ctx, s.db, `
 		SELECT ss.vocabulary_id
 		FROM srs_states ss INDEXED BY srs_states_due
 		JOIN vocabulary v ON v.id = ss.vocabulary_id
@@ -67,21 +67,6 @@ func (s *Store) StartNormal(ctx context.Context, limit int) (int64, error) {
 		LIMIT ?`, time.Now().UTC().Unix(), limit)
 	if err != nil {
 		return 0, fmt.Errorf("find due reviews: %w", err)
-	}
-	defer rows.Close()
-	ids := make([]int64, 0, limit)
-	for rows.Next() {
-		var id int64
-		if err := rows.Scan(&id); err != nil {
-			return 0, fmt.Errorf("scan due review: %w", err)
-		}
-		ids = append(ids, id)
-	}
-	if err := rows.Err(); err != nil {
-		return 0, fmt.Errorf("iterate due reviews: %w", err)
-	}
-	if err := rows.Close(); err != nil {
-		return 0, fmt.Errorf("close due reviews: %w", err)
 	}
 	if len(ids) == 0 {
 		return 0, stateError("no reviews are due")
@@ -158,11 +143,7 @@ func (s *Store) reviewPreferences(ctx context.Context) (reviewPreferences, error
 	return preferences, nil
 }
 
-func (s *Store) DueCount(ctx context.Context) (int, error) {
-	return s.DueCountAt(ctx, time.Now().UTC())
-}
-
-func (s *Store) DueCountAt(ctx context.Context, now time.Time) (int, error) {
+func (s *Store) DueCount(ctx context.Context, now time.Time) (int, error) {
 	var count int
 	err := s.db.QueryRowContext(ctx, `
 		SELECT COUNT(*) FROM srs_states ss INDEXED BY srs_states_due
@@ -188,20 +169,11 @@ func (s *Store) StartLesson(ctx context.Context, lessonSessionID int64, ids []in
 }
 
 func (s *Store) startSessionWithPreferences(ctx context.Context, kind string, ids []int64, preferences reviewPreferences, lessonSessionID int64) (int64, error) {
-	if kind != "normal" && kind != "extra" {
-		return 0, fmt.Errorf("unsupported review session kind %q", kind)
-	}
 	if len(ids) == 0 {
 		return 0, errors.New("a review session requires at least one word")
 	}
-	if preferences.maxAttempts < 1 || preferences.maxAttempts > 5 {
-		return 0, errors.New("review attempts must be between 1 and 5")
-	}
-	if preferences.answerMode != reviewModeTyped && preferences.answerMode != reviewModeSelfGrade {
-		return 0, errors.New("review mode is invalid")
-	}
-	if preferences.cardOrder != cardOrderTogether && preferences.cardOrder != cardOrderSpaced {
-		return 0, errors.New("review card order is invalid")
+	if err := preferences.validate(); err != nil {
+		return 0, err
 	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -210,22 +182,9 @@ func (s *Store) startSessionWithPreferences(ctx context.Context, kind string, id
 	defer tx.Rollback()
 
 	now := time.Now().UTC()
-	if kind == "normal" {
-		if lessonSessionID > 0 {
-			return 0, errors.New("normal reviews cannot belong to a lesson")
-		}
-		if err := validateNormalReviewTx(ctx, tx, ids, now.Unix()); err != nil {
-			return 0, err
-		}
-	} else if lessonSessionID > 0 {
-		if err := validateLessonBatchTx(ctx, tx, lessonSessionID, ids); err != nil {
-			return 0, err
-		}
-	} else if err := validateExtraStudyTx(ctx, tx, ids); err != nil {
+	if err := validateSessionWordsTx(ctx, tx, kind, ids, lessonSessionID, now); err != nil {
 		return 0, err
 	}
-
-	seed := now.UnixNano()
 	result, err := tx.ExecContext(ctx, `
 		INSERT INTO review_sessions (kind, status, max_attempts, lesson_session_id, answer_mode, card_order)
 		VALUES (?, 'active', ?, NULLIF(?, 0), ?, ?)`,
@@ -237,59 +196,110 @@ func (s *Store) startSessionWithPreferences(ctx context.Context, kind string, id
 	if err != nil {
 		return 0, fmt.Errorf("get study session ID: %w", err)
 	}
-	itemIDs := make([]int64, 0, len(ids))
-	meaningOnlyItems := make(map[int64]bool)
-	for position, vocabularyID := range ids {
-		var expression string
-		if err := tx.QueryRowContext(ctx, "SELECT expression FROM vocabulary WHERE id = ?", vocabularyID).Scan(&expression); err != nil {
-			return 0, fmt.Errorf("load study word: %w", err)
-		}
-		itemResult, err := tx.ExecContext(ctx, `
-			INSERT INTO review_session_items (session_id, vocabulary_id, position, srs_applied, status)
-			VALUES (?, ?, ?, ?, 'pending')`, sessionID, vocabularyID, position, sqlvalue.BoolInt(kind == "normal"))
-		if err != nil {
-			return 0, fmt.Errorf("insert study item: %w", err)
-		}
-		itemID, err := itemResult.LastInsertId()
-		if err != nil {
-			return 0, fmt.Errorf("get study item ID: %w", err)
-		}
-		itemIDs = append(itemIDs, itemID)
-		meaningOnlyItems[itemID] = isHiraganaOnly(expression)
+	itemIDs, meaningOnly, err := insertSessionItemsTx(ctx, tx, sessionID, ids, kind == "normal")
+	if err != nil {
+		return 0, err
 	}
-	random := rand.New(rand.NewSource(seed))
-	cards := buildPromptCards(itemIDs, meaningOnlyItems, preferences.cardOrder, random)
-	for queuePosition, card := range cards {
-		status := "pending"
-		if queuePosition == 0 {
-			status = "current"
-			if _, err := tx.ExecContext(ctx, "UPDATE review_session_items SET status = 'current' WHERE id = ?", card.itemID); err != nil {
-				return 0, fmt.Errorf("activate first study item: %w", err)
-			}
-		}
-		if _, err := tx.ExecContext(ctx, `
-			INSERT INTO review_prompts (session_item_id, prompt_type, position, status, queue_position)
-			VALUES (?, ?, ?, ?, ?)`, card.itemID, card.promptType, card.position, status, queuePosition); err != nil {
-			return 0, fmt.Errorf("insert study prompt: %w", err)
-		}
+	cards := buildPromptCards(itemIDs, meaningOnly, preferences.cardOrder, rand.New(rand.NewSource(now.UnixNano())))
+	if err := insertPromptQueueTx(ctx, tx, cards); err != nil {
+		return 0, err
 	}
 	if lessonSessionID > 0 {
-		result, err := tx.ExecContext(ctx, `
-			UPDATE lesson_sessions SET phase = 'review'
-			WHERE id = ? AND status = 'active' AND phase = 'study'`, lessonSessionID)
-		if err != nil {
-			return 0, fmt.Errorf("link lesson review: %w", err)
-		}
-		if affected, err := result.RowsAffected(); err != nil {
-			return 0, fmt.Errorf("check linked lesson review: %w", err)
-		} else if affected == 0 {
-			return 0, stateError("lesson batch is no longer in study phase")
+		if err := moveLessonToReviewTx(ctx, tx, lessonSessionID); err != nil {
+			return 0, err
 		}
 	}
 	if err := tx.Commit(); err != nil {
 		return 0, fmt.Errorf("commit study session: %w", err)
 	}
 	return sessionID, nil
+}
+
+func (preferences reviewPreferences) validate() error {
+	switch {
+	case preferences.maxAttempts < 1 || preferences.maxAttempts > 5:
+		return errors.New("review attempts must be between 1 and 5")
+	case preferences.answerMode != reviewModeTyped && preferences.answerMode != reviewModeSelfGrade:
+		return errors.New("review mode is invalid")
+	case preferences.cardOrder != cardOrderTogether && preferences.cardOrder != cardOrderSpaced:
+		return errors.New("review card order is invalid")
+	}
+	return nil
+}
+
+func validateSessionWordsTx(ctx context.Context, tx *sql.Tx, kind string, ids []int64, lessonSessionID int64, now time.Time) error {
+	switch {
+	case kind == "normal" && lessonSessionID > 0:
+		return errors.New("normal reviews cannot belong to a lesson")
+	case kind == "normal":
+		return validateNormalReviewTx(ctx, tx, ids, now.Unix())
+	case kind != "extra":
+		return fmt.Errorf("unsupported review session kind %q", kind)
+	case lessonSessionID > 0:
+		return validateLessonBatchTx(ctx, tx, lessonSessionID, ids)
+	}
+	return validateExtraStudyTx(ctx, tx, ids)
+}
+
+// insertSessionItemsTx adds one item per word and reports which items get
+// only a meaning prompt because the word is written in hiragana.
+func insertSessionItemsTx(ctx context.Context, tx *sql.Tx, sessionID int64, ids []int64, srsApplied bool) ([]int64, map[int64]bool, error) {
+	itemIDs := make([]int64, 0, len(ids))
+	meaningOnly := make(map[int64]bool, len(ids))
+	for position, vocabularyID := range ids {
+		var expression string
+		if err := tx.QueryRowContext(ctx, "SELECT expression FROM vocabulary WHERE id = ?", vocabularyID).Scan(&expression); err != nil {
+			return nil, nil, fmt.Errorf("load study word: %w", err)
+		}
+		result, err := tx.ExecContext(ctx, `
+			INSERT INTO review_session_items (session_id, vocabulary_id, position, srs_applied, status)
+			VALUES (?, ?, ?, ?, 'pending')`, sessionID, vocabularyID, position, sqlvalue.BoolInt(srsApplied))
+		if err != nil {
+			return nil, nil, fmt.Errorf("insert study item: %w", err)
+		}
+		itemID, err := result.LastInsertId()
+		if err != nil {
+			return nil, nil, fmt.Errorf("get study item ID: %w", err)
+		}
+		itemIDs = append(itemIDs, itemID)
+		meaningOnly[itemID] = isHiraganaOnly(expression)
+	}
+	return itemIDs, meaningOnly, nil
+}
+
+func insertPromptQueueTx(ctx context.Context, tx *sql.Tx, cards []promptCard) error {
+	for queuePosition, card := range cards {
+		status := "pending"
+		if queuePosition == 0 {
+			status = "current"
+			if _, err := tx.ExecContext(ctx, "UPDATE review_session_items SET status = 'current' WHERE id = ?", card.itemID); err != nil {
+				return fmt.Errorf("activate first study item: %w", err)
+			}
+		}
+		if _, err := tx.ExecContext(ctx, `
+			INSERT INTO review_prompts (session_item_id, prompt_type, position, status, queue_position)
+			VALUES (?, ?, ?, ?, ?)`, card.itemID, card.promptType, card.position, status, queuePosition); err != nil {
+			return fmt.Errorf("insert study prompt: %w", err)
+		}
+	}
+	return nil
+}
+
+func moveLessonToReviewTx(ctx context.Context, tx *sql.Tx, lessonSessionID int64) error {
+	result, err := tx.ExecContext(ctx, `
+		UPDATE lesson_sessions SET phase = 'review'
+		WHERE id = ? AND status = 'active' AND phase = 'study'`, lessonSessionID)
+	if err != nil {
+		return fmt.Errorf("link lesson review: %w", err)
+	}
+	affected, err := result.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("check linked lesson review: %w", err)
+	}
+	if affected == 0 {
+		return stateError("lesson batch is no longer in study phase")
+	}
+	return nil
 }
 
 func validateNormalReviewTx(ctx context.Context, tx *sql.Tx, ids []int64, now int64) error {
@@ -308,22 +318,22 @@ func validateNormalReviewTx(ctx context.Context, tx *sql.Tx, ids []int64, now in
 			LEFT JOIN srs_states ss ON ss.vocabulary_id = v.id
 			WHERE v.id = ?`, id).Scan(&status, &stage, &dueAt, &suspendedAt)
 		if errors.Is(err, sql.ErrNoRows) {
-			return studyerror.Errorf("vocabulary %d no longer exists", id)
+			return usererror.Errorf("vocabulary %d no longer exists", id)
 		}
 		if err != nil {
 			return fmt.Errorf("validate vocabulary %d for review: %w", id, err)
 		}
 		if status != "active" {
-			return studyerror.Errorf("vocabulary %d is no longer active for review", id)
+			return usererror.Errorf("vocabulary %d is no longer active for review", id)
 		}
 		if !stage.Valid {
-			return studyerror.Errorf("vocabulary %d has no SRS state", id)
+			return usererror.Errorf("vocabulary %d has no SRS state", id)
 		}
 		if suspendedAt.Valid {
-			return studyerror.Errorf("vocabulary %d is suspended from review", id)
+			return usererror.Errorf("vocabulary %d is suspended from review", id)
 		}
 		if !dueAt.Valid || dueAt.Int64 > now {
-			return studyerror.Errorf("vocabulary %d is no longer due for review", id)
+			return usererror.Errorf("vocabulary %d is no longer due for review", id)
 		}
 	}
 	return nil
@@ -345,13 +355,13 @@ func validateExtraStudyTx(ctx context.Context, tx *sql.Tx, ids []int64) error {
 			LEFT JOIN leech_states ls ON ls.vocabulary_id = v.id
 			WHERE v.id = ?`, id).Scan(&status, &activeLeech)
 		if errors.Is(err, sql.ErrNoRows) {
-			return studyerror.Errorf("vocabulary %d no longer exists", id)
+			return usererror.Errorf("vocabulary %d no longer exists", id)
 		}
 		if err != nil {
 			return fmt.Errorf("validate vocabulary %d for extra study: %w", id, err)
 		}
 		if status != "active" && !(status == "suspended" && activeLeech) {
-			return studyerror.Errorf("vocabulary %d is no longer active for extra study", id)
+			return usererror.Errorf("vocabulary %d is no longer active for extra study", id)
 		}
 	}
 	return nil

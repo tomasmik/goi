@@ -17,6 +17,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/tomasmik/goi/internal/vocabulary"
+	internalweb "github.com/tomasmik/goi/internal/web"
 )
 
 type captureForm struct {
@@ -47,6 +48,14 @@ type detailForm struct {
 	writeAs                string
 	submitted              bool
 	captureFieldsSubmitted bool
+}
+
+func (form detailForm) example() minedExampleDetails {
+	return minedExampleDetails{
+		Sentence:      form.exampleSentence,
+		Translation:   form.exampleTranslation,
+		TargetSurface: form.exampleTarget,
+	}
 }
 
 func readCaptureForm(w http.ResponseWriter, r *http.Request) (captureForm, error) {
@@ -97,20 +106,11 @@ func readCaptureForm(w http.ResponseWriter, r *http.Request) (captureForm, error
 	form.sourceTitle = validated.sourceTitle
 	form.sourceURL = validated.sourceURL
 	form.sourcePositionMS = validated.sourcePositionMS
-	for _, field := range []struct {
-		name  string
-		value string
-		max   int
-	}{
-		{name: "pronunciation", value: form.directPronunciation, max: 256},
-		{name: "meanings", value: form.directMeanings, max: 2000},
-		{name: "notes", value: form.directNotes, max: 2000},
-	} {
-		if err := validateText(field.name, field.value, field.max); err != nil {
-			return form, err
-		}
-	}
-	return form, nil
+	return form, validateTextFields(
+		textField{"pronunciation", form.directPronunciation, 256},
+		textField{"meanings", form.directMeanings, 2000},
+		textField{"notes", form.directNotes, 2000},
+	)
 }
 
 func readDetailForm(w http.ResponseWriter, r *http.Request) (detailForm, error) {
@@ -172,23 +172,14 @@ func readVocabularyFields(r *http.Request, form detailForm) (detailForm, error) 
 	if form.revision == 0 {
 		return form, handlerValidationError("invalid capture revision")
 	}
-	for _, field := range []struct {
-		name  string
-		value string
-		max   int
-	}{
-		{name: "pronunciation", value: form.pronunciation, max: 256},
-		{name: "meanings", value: form.meanings, max: 2000},
-		{name: "notes", value: form.notes, max: 2000},
-		{name: "example sentence", value: form.exampleSentence, max: 2000},
-		{name: "example translation", value: form.exampleTranslation, max: 2000},
-		{name: "example target", value: form.exampleTarget, max: 256},
-	} {
-		if err := validateText(field.name, field.value, field.max); err != nil {
-			return form, err
-		}
-	}
-	return form, nil
+	return form, validateTextFields(
+		textField{"pronunciation", form.pronunciation, 256},
+		textField{"meanings", form.meanings, 2000},
+		textField{"notes", form.notes, 2000},
+		textField{"example sentence", form.exampleSentence, 2000},
+		textField{"example translation", form.exampleTranslation, 2000},
+		textField{"example target", form.exampleTarget, 256},
+	)
 }
 
 func parseSmallForm(w http.ResponseWriter, r *http.Request) error {
@@ -199,12 +190,27 @@ func parseSmallForm(w http.ResponseWriter, r *http.Request) error {
 	return nil
 }
 
+type textField struct {
+	name     string
+	value    string
+	maxRunes int
+}
+
+func validateTextFields(fields ...textField) error {
+	for _, field := range fields {
+		if err := validateText(field.name, field.value, field.maxRunes); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func validateText(name, value string, maxRunes int) error {
 	if !utf8.ValidString(value) {
 		return handlerValidationError(fmt.Sprintf("%s must be valid UTF-8", name))
 	}
 	if utf8.RuneCountInString(value) > maxRunes {
-		return handlerValidationError(fmt.Sprintf("%s must be at most %s characters", name, strconv.Itoa(maxRunes)))
+		return handlerValidationError(fmt.Sprintf("%s must be at most %d characters", name, maxRunes))
 	}
 	for _, character := range value {
 		if character == '\n' || character == '\t' {
@@ -305,7 +311,7 @@ func responseStatus(err error) int {
 		return http.StatusUnprocessableEntity
 	default:
 		var validationErr handlerValidationError
-		if errors.As(err, &validationErr) {
+		if _, userError := internalweb.UserErrorMessage(err); userError || errors.As(err, &validationErr) {
 			return http.StatusUnprocessableEntity
 		}
 		return http.StatusInternalServerError
@@ -321,6 +327,9 @@ func publicError(err error) string {
 	}
 	if responseStatus(err) == http.StatusInternalServerError {
 		return "could not complete the request"
+	}
+	if message, ok := internalweb.UserErrorMessage(err); ok {
+		return message
 	}
 	return err.Error()
 }

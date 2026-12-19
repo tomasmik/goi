@@ -144,10 +144,7 @@ func lessonPage(page, total int) (int, int) {
 	if total > 0 {
 		pageCount = 1 + (total-1)/lessonPickerPageSize
 	}
-	if page > pageCount {
-		page = pageCount
-	}
-	return page, pageCount
+	return min(page, pageCount), pageCount
 }
 
 func lessonListURL(page int) string {
@@ -197,14 +194,18 @@ func (h *Handler) start(w http.ResponseWriter, r *http.Request) {
 	}
 	sessionID, err := h.store.Start(r.Context(), ids)
 	if err != nil {
-		if message, ok := internalweb.UserErrorMessage(err); ok {
-			h.renderPicker(w, r, http.StatusConflict, message, page, ids)
-		} else {
-			internalweb.InternalError(w, r, "could not start lesson", err)
-		}
+		h.writePickerError(w, r, err, "could not start lesson", page, ids)
 		return
 	}
-	http.Redirect(w, r, "/lessons/session/"+strconv.FormatInt(sessionID, 10), http.StatusSeeOther)
+	http.Redirect(w, r, lessonSessionURL(sessionID), http.StatusSeeOther)
+}
+
+func (h *Handler) writePickerError(w http.ResponseWriter, r *http.Request, err error, fallback string, page int, selectedIDs []int64) {
+	if message, ok := internalweb.UserErrorMessage(err); ok {
+		h.renderPicker(w, r, http.StatusConflict, message, page, selectedIDs)
+		return
+	}
+	internalweb.InternalError(w, r, fallback, err)
 }
 
 func (h *Handler) startNext(w http.ResponseWriter, r *http.Request) {
@@ -212,28 +213,21 @@ func (h *Handler) startNext(w http.ResponseWriter, r *http.Request) {
 		internalweb.InternalError(w, r, "could not load active lesson", err)
 		return
 	} else if found {
-		http.Redirect(w, r, "/lessons/session/"+strconv.FormatInt(sessionID, 10), http.StatusSeeOther)
+		http.Redirect(w, r, lessonSessionURL(sessionID), http.StatusSeeOther)
 		return
 	}
+	page := requestedLessonPage(r.URL.Query().Get("page"))
 	ids, err := h.store.NextBatch(r.Context())
 	if err != nil {
-		if message, ok := internalweb.UserErrorMessage(err); ok {
-			h.renderPicker(w, r, http.StatusConflict, message, requestedLessonPage(r.URL.Query().Get("page")), nil)
-		} else {
-			internalweb.InternalError(w, r, "could not select lesson vocabulary", err)
-		}
+		h.writePickerError(w, r, err, "could not select lesson vocabulary", page, nil)
 		return
 	}
 	sessionID, err := h.store.Start(r.Context(), ids)
 	if err != nil {
-		if message, ok := internalweb.UserErrorMessage(err); ok {
-			h.renderPicker(w, r, http.StatusConflict, message, requestedLessonPage(r.URL.Query().Get("page")), nil)
-		} else {
-			internalweb.InternalError(w, r, "could not start lesson", err)
-		}
+		h.writePickerError(w, r, err, "could not start lesson", page, nil)
 		return
 	}
-	http.Redirect(w, r, "/lessons/session/"+strconv.FormatInt(sessionID, 10), http.StatusSeeOther)
+	http.Redirect(w, r, lessonSessionURL(sessionID), http.StatusSeeOther)
 }
 
 func (h *Handler) session(w http.ResponseWriter, r *http.Request) {
@@ -260,7 +254,7 @@ func (h *Handler) session(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if session.Status == "active" && session.Phase == "review" && session.ReviewSessionID > 0 {
-		http.Redirect(w, r, "/reviews/session/"+strconv.FormatInt(session.ReviewSessionID, 10), http.StatusSeeOther)
+		http.Redirect(w, r, reviewSessionURL(session.ReviewSessionID), http.StatusSeeOther)
 		return
 	}
 	page := SessionPage{Title: "Lesson", CSRFToken: internalweb.CSRFToken(r), Session: session}
@@ -278,18 +272,7 @@ func (h *Handler) returnToQueue(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := h.store.ReturnToQueue(r.Context(), sessionID); err != nil {
-		if message, ok := internalweb.UserErrorMessage(err); ok {
-			h.renderRecovery(
-				w,
-				http.StatusConflict,
-				"Lesson changed",
-				message,
-				lessonSessionURL(sessionID),
-				"Back to lesson",
-			)
-			return
-		}
-		internalweb.InternalError(w, r, "could not return lesson words to the queue", err)
+		h.writeStoreError(w, r, err, "could not return lesson words to the queue", sessionID)
 		return
 	}
 	http.Redirect(w, r, "/lessons", http.StatusSeeOther)
@@ -311,7 +294,7 @@ func (h *Handler) review(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if session.Status == "completed" {
-		http.Redirect(w, r, "/lessons/session/"+strconv.FormatInt(sessionID, 10), http.StatusSeeOther)
+		http.Redirect(w, r, lessonSessionURL(sessionID), http.StatusSeeOther)
 		return
 	}
 	if session.Phase != "study" {
@@ -319,7 +302,7 @@ func (h *Handler) review(w http.ResponseWriter, r *http.Request) {
 		returnLabel := "Back to lesson"
 		message := "This lesson batch is no longer ready to start a new review."
 		if session.ReviewSessionID > 0 {
-			returnURL = "/reviews/session/" + strconv.FormatInt(session.ReviewSessionID, 10)
+			returnURL = reviewSessionURL(session.ReviewSessionID)
 			returnLabel = "Continue review"
 			message = "A review has already started for this lesson batch."
 		}
@@ -337,12 +320,9 @@ func (h *Handler) review(w http.ResponseWriter, r *http.Request) {
 	}
 	if len(session.Items) == 0 || !session.StudyReady {
 		h.renderRecovery(
-			w,
-			http.StatusConflict,
-			"Review is not ready",
+			w, http.StatusConflict, "Review is not ready",
 			"Open every word in this lesson batch before starting its review.",
-			lessonSessionURL(sessionID),
-			"Back to lesson",
+			lessonSessionURL(sessionID), "Back to lesson",
 		)
 		return
 	}
@@ -355,7 +335,7 @@ func (h *Handler) review(w http.ResponseWriter, r *http.Request) {
 		h.writeStoreError(w, r, err, "could not start lesson review", sessionID)
 		return
 	}
-	http.Redirect(w, r, "/reviews/session/"+strconv.FormatInt(reviewID, 10), http.StatusSeeOther)
+	http.Redirect(w, r, reviewSessionURL(reviewID), http.StatusSeeOther)
 }
 
 func (h *Handler) studyWord(w http.ResponseWriter, r *http.Request) {
@@ -382,7 +362,7 @@ func (h *Handler) studyWord(w http.ResponseWriter, r *http.Request) {
 		h.renderer.Render(w, "lesson-session-body", SessionPage{Title: "Lesson", CSRFToken: internalweb.CSRFToken(r), Session: session})
 		return
 	}
-	http.Redirect(w, r, "/lessons/session/"+strconv.FormatInt(sessionID, 10), http.StatusSeeOther)
+	http.Redirect(w, r, lessonSessionURL(sessionID), http.StatusSeeOther)
 }
 
 func (h *Handler) legacyStudyWord(w http.ResponseWriter, r *http.Request) {
@@ -391,11 +371,11 @@ func (h *Handler) legacyStudyWord(w http.ResponseWriter, r *http.Request) {
 		h.notFound(w)
 		return
 	}
-	http.Redirect(w, r, "/lessons/session/"+strconv.FormatInt(sessionID, 10), http.StatusSeeOther)
+	http.Redirect(w, r, lessonSessionURL(sessionID), http.StatusSeeOther)
 }
 
 func (h *Handler) notFound(w http.ResponseWriter) {
-	h.renderer.NotFound(w, internalweb.NotFoundPage{
+	h.renderer.NotFound(w, internalweb.MessagePage{
 		Title:       "Lesson not found",
 		Heading:     "Lesson not found",
 		Message:     "This lesson may have ended, or the link may be out of date.",
@@ -406,21 +386,14 @@ func (h *Handler) notFound(w http.ResponseWriter) {
 
 func (h *Handler) writeStoreError(w http.ResponseWriter, r *http.Request, err error, fallback string, sessionID int64) {
 	if message, ok := internalweb.UserErrorMessage(err); ok {
-		h.renderRecovery(
-			w,
-			http.StatusConflict,
-			"Lesson changed",
-			message,
-			lessonSessionURL(sessionID),
-			"Back to lesson",
-		)
+		h.renderRecovery(w, http.StatusConflict, "Lesson changed", message, lessonSessionURL(sessionID), "Back to lesson")
 		return
 	}
 	internalweb.InternalError(w, r, fallback, err)
 }
 
 func (h *Handler) renderRecovery(w http.ResponseWriter, status int, heading, message, returnURL, returnLabel string) {
-	h.renderer.RenderStatus(w, status, "not-found.html", internalweb.NotFoundPage{
+	h.renderer.Message(w, status, internalweb.MessagePage{
 		Title:       heading,
 		Heading:     heading,
 		Message:     message,
@@ -431,4 +404,8 @@ func (h *Handler) renderRecovery(w http.ResponseWriter, status int, heading, mes
 
 func lessonSessionURL(sessionID int64) string {
 	return "/lessons/session/" + strconv.FormatInt(sessionID, 10)
+}
+
+func reviewSessionURL(sessionID int64) string {
+	return "/reviews/session/" + strconv.FormatInt(sessionID, 10)
 }

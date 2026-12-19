@@ -1,15 +1,14 @@
 package backups
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
-	"sync"
 
 	"github.com/tomasmik/goi/internal/securefile"
 )
@@ -26,19 +25,6 @@ type DriveManager interface {
 	RemoveClient() error
 }
 
-type GoogleDriveManagerConfig struct {
-	Drive            GoogleDriveConfig
-	ClientConfigPath string
-}
-
-type GoogleDriveManager struct {
-	mu                 sync.RWMutex
-	drive              *GoogleDrive
-	baseConfig         GoogleDriveConfig
-	clientConfigPath   string
-	environmentManaged bool
-}
-
 type storedGoogleClient struct {
 	ClientID     string `json:"client_id"`
 	ClientSecret string `json:"client_secret"`
@@ -52,106 +38,24 @@ type downloadedGoogleClient struct {
 	} `json:"web"`
 }
 
-func NewGoogleDriveManager(config GoogleDriveManagerConfig) (*GoogleDriveManager, error) {
-	base := config.Drive
-	environmentManaged := strings.TrimSpace(base.ClientID) != "" || strings.TrimSpace(base.ClientSecret) != ""
-	if environmentManaged {
-		client := storedGoogleClient{
-			ClientID:     strings.TrimSpace(base.ClientID),
-			ClientSecret: strings.TrimSpace(base.ClientSecret),
-		}
-		if err := validateGoogleClient(client); err != nil {
-			return nil, fmt.Errorf("validate environment Google client: %w", err)
-		}
-		base.ClientID = client.ClientID
-		base.ClientSecret = client.ClientSecret
-	} else {
-		client, err := readGoogleClient(config.ClientConfigPath)
-		if err != nil {
-			return nil, err
-		}
-		base.ClientID = client.ClientID
-		base.ClientSecret = client.ClientSecret
-	}
-	drive, err := NewGoogleDrive(base)
-	if err != nil {
-		return nil, err
-	}
-	base.ClientID = ""
-	base.ClientSecret = ""
-	return &GoogleDriveManager{
-		drive:              drive,
-		baseConfig:         base,
-		clientConfigPath:   config.ClientConfigPath,
-		environmentManaged: environmentManaged,
-	}, nil
+func (g *GoogleDrive) CallbackURL() string {
+	return g.config.RedirectURL
 }
 
-func (m *GoogleDriveManager) Configured() bool {
-	return m.current().Configured()
+func (g *GoogleDrive) EnvironmentManaged() bool {
+	return g.environmentManaged
 }
 
-func (m *GoogleDriveManager) Connected() bool {
-	return m.current().Connected()
-}
-
-func (m *GoogleDriveManager) AuthorizationURL() (string, error) {
-	return m.current().AuthorizationURL()
-}
-
-func (m *GoogleDriveManager) Connect(ctx context.Context, state, code string) error {
-	return m.current().Connect(ctx, state, code)
-}
-
-func (m *GoogleDriveManager) Disconnect() error {
-	return m.current().Disconnect()
-}
-
-func (m *GoogleDriveManager) Upload(ctx context.Context, path, name string) (RemoteBackup, error) {
-	return m.current().Upload(ctx, path, name)
-}
-
-func (m *GoogleDriveManager) List(ctx context.Context) ([]RemoteBackup, error) {
-	return m.current().List(ctx)
-}
-
-func (m *GoogleDriveManager) ListCurrent(ctx context.Context) ([]RemoteBackup, error) {
-	return m.current().ListCurrent(ctx)
-}
-
-func (m *GoogleDriveManager) Download(ctx context.Context, id string, destination io.Writer) error {
-	return m.current().Download(ctx, id, destination)
-}
-
-func (m *GoogleDriveManager) Delete(ctx context.Context, id string) error {
-	return m.current().Delete(ctx, id)
-}
-
-func (m *GoogleDriveManager) CallbackURL() string {
-	return m.baseConfig.RedirectURL
-}
-
-func (m *GoogleDriveManager) EnvironmentManaged() bool {
-	return m.environmentManaged
-}
-
-func (m *GoogleDriveManager) SaveClient(source io.Reader) error {
-	if m.environmentManaged {
+func (g *GoogleDrive) SaveClient(source io.Reader) error {
+	if g.environmentManaged {
 		return errors.New("Google Drive is managed by the server environment")
 	}
 	downloaded, err := parseDownloadedGoogleClient(source)
 	if err != nil {
 		return err
 	}
-	callbackFound := false
-	for _, redirect := range downloaded.Web.RedirectURIs {
-		if redirect == m.baseConfig.RedirectURL {
-			callbackFound = true
-			break
-		}
-	}
-	if !callbackFound {
-		return fmt.Errorf("add %s as an authorized redirect URI in Google, then download the client JSON again", m.baseConfig.RedirectURL)
+	if !slices.Contains(downloaded.Web.RedirectURIs, g.config.RedirectURL) {
+		return fmt.Errorf("add %s as an authorized redirect URI in Google, then download the client JSON again", g.config.RedirectURL)
 	}
 	client := storedGoogleClient{
 		ClientID:     strings.TrimSpace(downloaded.Web.ClientID),
@@ -160,53 +64,46 @@ func (m *GoogleDriveManager) SaveClient(source io.Reader) error {
 	if err := validateGoogleClient(client); err != nil {
 		return err
 	}
+	if !validInstallationID(g.config.InstallationID) {
+		return errors.New("Google Drive installation ID is invalid")
+	}
+	credentials, err := readGoogleCredentials(g.config.CredentialPath)
+	if err != nil {
+		return err
+	}
 
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	if m.drive.Connected() {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.refreshToken != "" {
 		return errors.New("disconnect Google Drive before replacing its OAuth client")
 	}
-	nextConfig := m.baseConfig
-	nextConfig.ClientID = client.ClientID
-	nextConfig.ClientSecret = client.ClientSecret
-	next, err := NewGoogleDrive(nextConfig)
-	if err != nil {
-		return err
-	}
-	if err := writeGoogleClient(m.clientConfigPath, client); err != nil {
+	if err := writeGoogleClient(g.config.ClientConfigPath, client); err != nil {
 		return fmt.Errorf("save Google OAuth client: %w", err)
 	}
-	m.drive = next
+	g.config.ClientID, g.config.ClientSecret = client.ClientID, client.ClientSecret
+	g.refreshToken = credentials.RefreshToken
+	g.authState = ""
 	return nil
 }
 
-func (m *GoogleDriveManager) RemoveClient() error {
-	if m.environmentManaged {
+func (g *GoogleDrive) RemoveClient() error {
+	if g.environmentManaged {
 		return errors.New("Google Drive is managed by the server environment")
 	}
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	if m.drive.Connected() {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.refreshToken != "" {
 		return errors.New("disconnect Google Drive before removing its OAuth client")
 	}
-	if err := os.Remove(m.clientConfigPath); err != nil && !errors.Is(err, os.ErrNotExist) {
+	if err := os.Remove(g.config.ClientConfigPath); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return fmt.Errorf("remove Google OAuth client: %w", err)
 	}
-	if err := securefile.SyncDirectory(filepath.Dir(m.clientConfigPath)); err != nil && !errors.Is(err, os.ErrNotExist) {
+	if err := securefile.SyncDirectory(filepath.Dir(g.config.ClientConfigPath)); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return fmt.Errorf("sync Google OAuth client directory: %w", err)
 	}
-	next, err := NewGoogleDrive(m.baseConfig)
-	if err != nil {
-		return err
-	}
-	m.drive = next
+	g.config.ClientID, g.config.ClientSecret = "", ""
+	g.authState = ""
 	return nil
-}
-
-func (m *GoogleDriveManager) current() *GoogleDrive {
-	m.mu.RLock()
-	defer m.mu.RUnlock()
-	return m.drive
 }
 
 func parseDownloadedGoogleClient(source io.Reader) (downloadedGoogleClient, error) {

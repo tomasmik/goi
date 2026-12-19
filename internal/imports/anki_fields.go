@@ -2,6 +2,7 @@ package imports
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 
 	"golang.org/x/net/html"
@@ -21,6 +22,39 @@ type Mapping struct {
 	KnownElsewhere     bool `json:"known_elsewhere"`
 	AllowDuplicate     bool `json:"allow_duplicate"`
 	ExtendedFields     bool `json:"extended_fields"`
+}
+
+var mappingRoles = []string{"expression", "pronunciation", "meaning", "notes", "example", "translation", "audio", "picture"}
+
+func unsetMapping() Mapping {
+	return Mapping{
+		ExpressionField: -1, PronunciationField: -1, MeaningField: -1, NotesField: -1,
+		ExampleField: -1, TranslationField: -1, AudioField: -1, PictureField: -1,
+	}
+}
+
+// field returns the index setting for one of mappingRoles, or nil for any
+// other role.
+func (mapping *Mapping) field(role string) *int {
+	switch role {
+	case "expression":
+		return &mapping.ExpressionField
+	case "pronunciation":
+		return &mapping.PronunciationField
+	case "meaning":
+		return &mapping.MeaningField
+	case "notes":
+		return &mapping.NotesField
+	case "example":
+		return &mapping.ExampleField
+	case "translation":
+		return &mapping.TranslationField
+	case "audio":
+		return &mapping.AudioField
+	case "picture":
+		return &mapping.PictureField
+	}
+	return nil
 }
 
 func (mapping Mapping) validate(fieldCount int) error {
@@ -88,14 +122,7 @@ func cleanImportedMeanings(expression, value string) []string {
 		if part == "" || textnorm.Normalize(part) == textnorm.Normalize(expression) {
 			continue
 		}
-		duplicate := false
-		for _, meaning := range meanings {
-			if strings.EqualFold(meaning, part) {
-				duplicate = true
-				break
-			}
-		}
-		if !duplicate {
+		if !slices.ContainsFunc(meanings, func(meaning string) bool { return strings.EqualFold(meaning, part) }) {
 			meanings = append(meanings, part)
 		}
 	}

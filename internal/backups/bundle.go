@@ -36,6 +36,31 @@ type bundleManifest struct {
 	CreatedAt string `json:"created_at"`
 }
 
+func writeBundleArchive(ctx context.Context, destination io.Writer, databaseBackup string, createdAt time.Time) error {
+	manifest, err := json.Marshal(bundleManifest{Format: 1, CreatedAt: createdAt.UTC().Format(time.RFC3339)})
+	if err != nil {
+		return err
+	}
+	if err := ensureBundleSourceFits(databaseBackup, int64(len(manifest)), MaxBundleBytes); err != nil {
+		return err
+	}
+	archive := zip.NewWriter(destination)
+	defer archive.Close()
+	if err := writeZipBytes(archive, "manifest.json", manifest); err != nil {
+		return err
+	}
+	if err := writeZipFile(ctx, archive, databaseBackup, "vocab.sqlite"); err != nil {
+		return err
+	}
+	if err := writeZipFile(ctx, archive, databaseBackup+".sha256", "vocab.sqlite.sha256"); err != nil {
+		return err
+	}
+	if err := writeImportFiles(ctx, archive, databaseBackup+".imports"); err != nil {
+		return err
+	}
+	return archive.Close()
+}
+
 func CreateBundle(ctx context.Context, databasePath, outputPath string, createdAt time.Time) error {
 	if !strings.HasSuffix(filepath.Base(outputPath), BundleSuffix) {
 		return fmt.Errorf("backup filename must end in %s", BundleSuffix)
@@ -70,26 +95,7 @@ func CreateBundle(ctx context.Context, databasePath, outputPath string, createdA
 		}
 	}()
 
-	archive := zip.NewWriter(temporary)
-	manifest, err := json.Marshal(bundleManifest{Format: 1, CreatedAt: createdAt.UTC().Format(time.RFC3339)})
-	if err == nil {
-		err = ensureBundleSourceFits(databaseBackup, int64(len(manifest)), MaxBundleBytes)
-	}
-	if err == nil {
-		err = writeZipBytes(archive, "manifest.json", manifest)
-	}
-	if err == nil {
-		err = writeZipFile(ctx, archive, databaseBackup, "vocab.sqlite")
-	}
-	if err == nil {
-		err = writeZipFile(ctx, archive, databaseBackup+".sha256", "vocab.sqlite.sha256")
-	}
-	if err == nil {
-		err = writeImportFiles(ctx, archive, databaseBackup+".imports")
-	}
-	if closeErr := archive.Close(); err == nil {
-		err = closeErr
-	}
+	err = writeBundleArchive(ctx, temporary, databaseBackup, createdAt)
 	if closeErr := temporary.Close(); err == nil {
 		err = closeErr
 	}

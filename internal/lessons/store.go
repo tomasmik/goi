@@ -8,7 +8,8 @@ import (
 	"time"
 
 	"github.com/tomasmik/goi/internal/examples"
-	"github.com/tomasmik/goi/internal/studyerror"
+	"github.com/tomasmik/goi/internal/sqlvalue"
+	"github.com/tomasmik/goi/internal/usererror"
 )
 
 type Store struct {
@@ -16,7 +17,7 @@ type Store struct {
 	exampleStore *examples.Store
 }
 
-type stateError = studyerror.Error
+type stateError = usererror.Error
 
 const (
 	BatchSize                = 5
@@ -145,25 +146,13 @@ func (s *Store) available(ctx context.Context, limit, offset int) ([]AvailableIt
 }
 
 func (s *Store) NextBatch(ctx context.Context) ([]int64, error) {
-	rows, err := s.db.QueryContext(ctx, `
+	ids, err := sqlvalue.QueryColumn[int64](ctx, s.db, `
 		SELECT v.id
 		FROM vocabulary v`+availableFilter+`
 		ORDER BY v.created_at, v.id
 		LIMIT ?`, BatchSize)
 	if err != nil {
 		return nil, fmt.Errorf("find next lesson words: %w", err)
-	}
-	defer rows.Close()
-	ids := make([]int64, 0, BatchSize)
-	for rows.Next() {
-		var id int64
-		if err := rows.Scan(&id); err != nil {
-			return nil, fmt.Errorf("scan next lesson word: %w", err)
-		}
-		ids = append(ids, id)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("iterate next lesson words: %w", err)
 	}
 	if len(ids) == 0 {
 		return nil, stateError("no new words are available")
@@ -176,7 +165,7 @@ func (s *Store) Start(ctx context.Context, vocabularyIDs []int64) (int64, error)
 		return 0, stateError("select at least one word")
 	}
 	if len(vocabularyIDs) > maximumAvailablePageSize {
-		return 0, studyerror.Errorf("select at most %d words", maximumAvailablePageSize)
+		return 0, usererror.Errorf("select at most %d words", maximumAvailablePageSize)
 	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -213,34 +202,8 @@ func (s *Store) Start(ctx context.Context, vocabularyIDs []int64) (int64, error)
 			continue
 		}
 		seen[vocabularyID] = struct{}{}
-		var status string
-		var knownElsewhere, complete bool
-		var activeSessionID sql.NullInt64
-		err := tx.QueryRowContext(ctx, `
-			SELECT v.status, v.known_elsewhere_at IS NOT NULL,
-			       v.pronunciation <> '' AND EXISTS (
-			           SELECT 1 FROM meanings m WHERE m.vocabulary_id = v.id
-			       ), (
-				SELECT lsi.session_id
-				FROM lesson_session_items lsi
-				JOIN lesson_sessions ls ON ls.id = lsi.session_id
-				WHERE lsi.vocabulary_id = v.id AND ls.status = 'active'
-				ORDER BY lsi.session_id
-				LIMIT 1
-			)
-			FROM vocabulary v
-			WHERE v.id = ?`, vocabularyID).Scan(&status, &knownElsewhere, &complete, &activeSessionID)
-		if errors.Is(err, sql.ErrNoRows) {
-			return 0, studyerror.Errorf("vocabulary %d is not available for a lesson", vocabularyID)
-		}
-		if err != nil {
-			return 0, fmt.Errorf("check lesson vocabulary %d: %w", vocabularyID, err)
-		}
-		if status != "unlearned" || knownElsewhere || !complete {
-			return 0, studyerror.Errorf("vocabulary %d is not available for a lesson", vocabularyID)
-		}
-		if activeSessionID.Valid {
-			return 0, studyerror.Errorf("vocabulary %d is already in lesson session %d", vocabularyID, activeSessionID.Int64)
+		if err := checkLessonCandidateTx(ctx, tx, vocabularyID); err != nil {
+			return 0, err
 		}
 		if _, err := tx.ExecContext(ctx, `
 			INSERT INTO lesson_session_items (
@@ -255,6 +218,39 @@ func (s *Store) Start(ctx context.Context, vocabularyIDs []int64) (int64, error)
 		return 0, fmt.Errorf("commit lesson start: %w", err)
 	}
 	return sessionID, nil
+}
+
+func checkLessonCandidateTx(ctx context.Context, tx *sql.Tx, vocabularyID int64) error {
+	var status string
+	var knownElsewhere, complete bool
+	var activeSessionID sql.NullInt64
+	err := tx.QueryRowContext(ctx, `
+		SELECT v.status, v.known_elsewhere_at IS NOT NULL,
+		       v.pronunciation <> '' AND EXISTS (
+		           SELECT 1 FROM meanings m WHERE m.vocabulary_id = v.id
+		       ), (
+			SELECT lsi.session_id
+			FROM lesson_session_items lsi
+			JOIN lesson_sessions ls ON ls.id = lsi.session_id
+			WHERE lsi.vocabulary_id = v.id AND ls.status = 'active'
+			ORDER BY lsi.session_id
+			LIMIT 1
+		)
+		FROM vocabulary v
+		WHERE v.id = ?`, vocabularyID).Scan(&status, &knownElsewhere, &complete, &activeSessionID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return usererror.Errorf("vocabulary %d is not available for a lesson", vocabularyID)
+	}
+	if err != nil {
+		return fmt.Errorf("check lesson vocabulary %d: %w", vocabularyID, err)
+	}
+	if status != "unlearned" || knownElsewhere || !complete {
+		return usererror.Errorf("vocabulary %d is not available for a lesson", vocabularyID)
+	}
+	if activeSessionID.Valid {
+		return usererror.Errorf("vocabulary %d is already in lesson session %d", vocabularyID, activeSessionID.Int64)
+	}
+	return nil
 }
 
 func (s *Store) ReturnToQueue(ctx context.Context, sessionID int64) error {
@@ -441,25 +437,9 @@ func (s *Store) batchItems(ctx context.Context, sessionID int64, batch int) ([]S
 		return nil, fmt.Errorf("close lesson batch: %w", err)
 	}
 	for index := range items {
-		meaningRows, err := s.db.QueryContext(ctx, `
-			SELECT text FROM meanings WHERE vocabulary_id = ? ORDER BY position`, items[index].ID)
+		items[index].Meanings, err = sqlvalue.QueryColumn[string](ctx, s.db, `SELECT text FROM meanings WHERE vocabulary_id = ? ORDER BY position`, items[index].ID)
 		if err != nil {
 			return nil, fmt.Errorf("load lesson meanings: %w", err)
-		}
-		for meaningRows.Next() {
-			var meaning string
-			if err := meaningRows.Scan(&meaning); err != nil {
-				meaningRows.Close()
-				return nil, fmt.Errorf("scan lesson meaning: %w", err)
-			}
-			items[index].Meanings = append(items[index].Meanings, meaning)
-		}
-		if err := meaningRows.Err(); err != nil {
-			meaningRows.Close()
-			return nil, fmt.Errorf("iterate lesson meanings: %w", err)
-		}
-		if err := meaningRows.Close(); err != nil {
-			return nil, fmt.Errorf("close lesson meanings: %w", err)
 		}
 		example, err := s.exampleStore.Preferred(ctx, items[index].ID)
 		if err == nil {

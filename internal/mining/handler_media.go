@@ -98,10 +98,7 @@ func (h *Handler) previewPronunciation(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Pronunciation audio is unavailable.", http.StatusBadGateway)
 		return
 	}
-	w.Header().Set("Content-Type", upload.MimeType)
-	w.Header().Set("Cache-Control", "private, max-age=3600")
-	w.Header().Set("X-Content-Type-Options", "nosniff")
-	w.Write(upload.Content)
+	media.WritePreview(w, upload)
 }
 
 func (h *Handler) findPronunciation(w http.ResponseWriter, r *http.Request) {
@@ -142,17 +139,7 @@ func (h *Handler) findPronunciation(w http.ResponseWriter, r *http.Request) {
 		h.renderer.Render(w, "mining-detail.html", page)
 		return
 	}
-	upload, err := h.recordings.Download(r.Context(), recordings[0].ID, expression, reading)
-	if err != nil {
-		internalweb.LogError(r, "could not download pronunciation audio", err)
-		h.renderDetail(w, r, id, form, "Could not download that recording. Try again later or upload an audio file.", "", http.StatusOK)
-		return
-	}
-	if err := h.store.SetPronunciationAudio(r.Context(), id, form.revision, upload); err != nil {
-		h.renderDetailError(w, r, id, form, err)
-		return
-	}
-	h.renderDetail(w, r, id, form, "", "Pronunciation audio added to the card.", http.StatusOK)
+	h.attachPronunciation(w, r, id, form, recordings[0].ID, expression, reading)
 }
 
 func (h *Handler) usePronunciation(w http.ResponseWriter, r *http.Request) {
@@ -176,7 +163,11 @@ func (h *Handler) usePronunciation(w http.ResponseWriter, r *http.Request) {
 		h.renderDetailError(w, r, id, form, err)
 		return
 	}
-	upload, err := h.recordings.Download(r.Context(), recordingID, pronunciationExpression(capture.Expression, r.FormValue("expression")), r.FormValue("reading"))
+	h.attachPronunciation(w, r, id, form, recordingID, pronunciationExpression(capture.Expression, r.FormValue("expression")), r.FormValue("reading"))
+}
+
+func (h *Handler) attachPronunciation(w http.ResponseWriter, r *http.Request, id int64, form detailForm, recordingID int64, expression, reading string) {
+	upload, err := h.recordings.Download(r.Context(), recordingID, expression, reading)
 	if err != nil {
 		internalweb.LogError(r, "could not download pronunciation audio", err)
 		h.renderDetail(w, r, id, form, "Could not download that recording. Try again later or upload an audio file.", "", http.StatusOK)

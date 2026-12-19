@@ -16,7 +16,7 @@ type Renderer struct {
 	templates *template.Template
 }
 
-type NotFoundPage struct {
+type MessagePage struct {
 	Title       string
 	Heading     string
 	Message     string
@@ -50,8 +50,12 @@ func (r *Renderer) Render(w http.ResponseWriter, name string, data any) {
 	r.RenderStatus(w, http.StatusOK, name, data)
 }
 
-func (r *Renderer) NotFound(w http.ResponseWriter, page NotFoundPage) {
-	r.RenderStatus(w, http.StatusNotFound, "not-found.html", page)
+func (r *Renderer) NotFound(w http.ResponseWriter, page MessagePage) {
+	r.Message(w, http.StatusNotFound, page)
+}
+
+func (r *Renderer) Message(w http.ResponseWriter, status int, page MessagePage) {
+	r.RenderStatus(w, status, "message.html", page)
 }
 
 func (r *Renderer) RenderStatus(w http.ResponseWriter, status int, name string, data any) {

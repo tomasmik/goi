@@ -15,6 +15,7 @@ import (
 
 	"github.com/ncruces/go-sqlite3"
 	"github.com/tomasmik/goi/internal/securefile"
+	"github.com/tomasmik/goi/internal/sqlvalue"
 )
 
 var (
@@ -85,15 +86,8 @@ func restore(
 		return fmt.Errorf("create restore staging directory: %w", err)
 	}
 	stagedDatabasePath := filepath.Join(stagingDirectory, filepath.Base(databasePath))
-	databaseChecksum, err := copyFile(ctx, backupPath, stagedDatabasePath)
-	if err != nil {
-		return fmt.Errorf("stage restore database: %w", err)
-	}
-	if err := verifyChecksum(databaseChecksum, backupPath+".sha256"); err != nil {
-		return classifyRestoreSourceError(err)
-	}
-	if err := prepareStagedRestore(ctx, stagedDatabasePath); err != nil {
-		return classifyRestoreSourceError(err)
+	if err := stageRestoreDatabase(ctx, backupPath, stagedDatabasePath); err != nil {
+		return err
 	}
 
 	imports, importWorkspace, err := stagePendingImports(ctx, backupPath, stagedDatabasePath, stagingPath)
@@ -125,6 +119,20 @@ func restore(
 		return fmt.Errorf("remove database restore workspace: %w", err)
 	}
 	removeWorkspace = false
+	return nil
+}
+
+func stageRestoreDatabase(ctx context.Context, backupPath, stagedPath string) error {
+	checksum, err := copyFile(ctx, backupPath, stagedPath)
+	if err != nil {
+		return fmt.Errorf("stage restore database: %w", err)
+	}
+	if err := verifyChecksum(checksum, backupPath+".sha256"); err != nil {
+		return classifyRestoreSourceError(err)
+	}
+	if err := prepareStagedRestore(ctx, stagedPath); err != nil {
+		return classifyRestoreSourceError(err)
+	}
 	return nil
 }
 
@@ -181,18 +189,16 @@ func stagePendingImports(ctx context.Context, backupPath, stagedDatabasePath, st
 	if err != nil {
 		return nil, "", err
 	}
-
 	db, err := Open(ctx, stagedDatabasePath)
 	if err != nil {
 		return nil, "", fmt.Errorf("open staged restore database: %w", err)
 	}
+	defer db.Close()
 	pendingIDs, err := pendingImportIDs(ctx, db)
 	if err != nil {
-		db.Close()
 		return nil, "", err
 	}
 	if err := validatePendingImportManifest(pendingIDs, manifest); err != nil {
-		db.Close()
 		return nil, "", err
 	}
 	if len(manifest) == 0 {
@@ -203,12 +209,10 @@ func stagePendingImports(ctx context.Context, backupPath, stagedDatabasePath, st
 	}
 
 	if err := os.MkdirAll(stagingPath, 0o750); err != nil {
-		db.Close()
 		return nil, "", fmt.Errorf("create import staging directory: %w", err)
 	}
 	archiveWorkspace, err := os.MkdirTemp(stagingPath, ".restore-")
 	if err != nil {
-		db.Close()
 		return nil, "", fmt.Errorf("create import restore workspace: %w", err)
 	}
 	cleanup := true
@@ -217,65 +221,17 @@ func stagePendingImports(ctx context.Context, backupPath, stagedDatabasePath, st
 			_ = os.RemoveAll(archiveWorkspace)
 		}
 	}()
-
-	imports := make([]stagedImport, 0, len(manifest))
-	for _, item := range manifest {
-		outputName := fmt.Sprintf("run-%d-restored-%s.apkg", item.ID, strings.ToLower(item.SHA256))
-		stagedPath := filepath.Join(archiveWorkspace, item.File)
-		checksum, err := copyFile(ctx, filepath.Join(backupPath+".imports", item.File), stagedPath)
-		if err != nil {
-			db.Close()
-			if errors.Is(err, os.ErrNotExist) {
-				return nil, "", fmt.Errorf("%w: pending import %d is missing", errInvalidImportManifest, item.ID)
-			}
-			return nil, "", fmt.Errorf("stage pending import %d: %w", item.ID, err)
-		}
-		if !strings.EqualFold(item.SHA256, checksum) {
-			db.Close()
-			return nil, "", fmt.Errorf("%w: pending import %d checksum does not match", errInvalidChecksum, item.ID)
-		}
-		imports = append(imports, stagedImport{
-			id:         item.ID,
-			checksum:   checksum,
-			stagedPath: stagedPath,
-			outputPath: filepath.Join(stagingPath, outputName),
-		})
-	}
-
-	tx, err := db.BeginTx(ctx, nil)
+	imports, err := copyPendingImports(ctx, manifest, backupPath+".imports", archiveWorkspace, stagingPath)
 	if err != nil {
-		db.Close()
-		return nil, "", fmt.Errorf("begin restored import update: %w", err)
+		return nil, "", err
 	}
-	for _, item := range imports {
-		result, err := tx.ExecContext(ctx, "UPDATE import_runs SET archive_path = ? WHERE id = ?", item.outputPath, item.id)
-		if err != nil {
-			tx.Rollback()
-			db.Close()
-			return nil, "", fmt.Errorf("update restored import %d: %w", item.id, err)
-		}
-		updated, err := result.RowsAffected()
-		if err != nil {
-			tx.Rollback()
-			db.Close()
-			return nil, "", fmt.Errorf("check restored import %d: %w", item.id, err)
-		}
-		if updated != 1 {
-			tx.Rollback()
-			db.Close()
-			return nil, "", fmt.Errorf("update restored import %d: row not found", item.id)
-		}
-	}
-	if err := tx.Commit(); err != nil {
-		db.Close()
-		return nil, "", fmt.Errorf("commit restored import paths: %w", err)
+	if err := pointImportRunsAt(ctx, db, imports); err != nil {
+		return nil, "", err
 	}
 	if err := IntegrityCheck(ctx, db); err != nil {
-		db.Close()
 		return nil, "", fmt.Errorf("check staged restore database: %w", err)
 	}
 	if _, err := db.ExecContext(ctx, "PRAGMA wal_checkpoint(TRUNCATE)"); err != nil {
-		db.Close()
 		return nil, "", fmt.Errorf("checkpoint staged restore database: %w", err)
 	}
 	if err := db.Close(); err != nil {
@@ -286,6 +242,56 @@ func stagePendingImports(ctx context.Context, backupPath, stagedDatabasePath, st
 	}
 	cleanup = false
 	return imports, archiveWorkspace, nil
+}
+
+func copyPendingImports(ctx context.Context, manifest []pendingImport, sourceDirectory, workspace, stagingPath string) ([]stagedImport, error) {
+	imports := make([]stagedImport, 0, len(manifest))
+	for _, item := range manifest {
+		stagedPath := filepath.Join(workspace, item.File)
+		checksum, err := copyFile(ctx, filepath.Join(sourceDirectory, item.File), stagedPath)
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, fmt.Errorf("%w: pending import %d is missing", errInvalidImportManifest, item.ID)
+		}
+		if err != nil {
+			return nil, fmt.Errorf("stage pending import %d: %w", item.ID, err)
+		}
+		if !strings.EqualFold(item.SHA256, checksum) {
+			return nil, fmt.Errorf("%w: pending import %d checksum does not match", errInvalidChecksum, item.ID)
+		}
+		outputName := fmt.Sprintf("run-%d-restored-%s.apkg", item.ID, strings.ToLower(item.SHA256))
+		imports = append(imports, stagedImport{
+			id:         item.ID,
+			checksum:   checksum,
+			stagedPath: stagedPath,
+			outputPath: filepath.Join(stagingPath, outputName),
+		})
+	}
+	return imports, nil
+}
+
+func pointImportRunsAt(ctx context.Context, db *sql.DB, imports []stagedImport) error {
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("begin restored import update: %w", err)
+	}
+	defer tx.Rollback()
+	for _, item := range imports {
+		result, err := tx.ExecContext(ctx, "UPDATE import_runs SET archive_path = ? WHERE id = ?", item.outputPath, item.id)
+		if err != nil {
+			return fmt.Errorf("update restored import %d: %w", item.id, err)
+		}
+		updated, err := result.RowsAffected()
+		if err != nil {
+			return fmt.Errorf("check restored import %d: %w", item.id, err)
+		}
+		if updated != 1 {
+			return fmt.Errorf("update restored import %d: row not found", item.id)
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit restored import paths: %w", err)
+	}
+	return nil
 }
 
 func readPendingImportManifest(importsPath string) ([]pendingImport, error) {
@@ -339,7 +345,7 @@ func readPendingImportManifest(importsPath string) ([]pendingImport, error) {
 }
 
 func pendingImportIDs(ctx context.Context, db *sql.DB) ([]int64, error) {
-	rows, err := db.QueryContext(ctx, `
+	ids, err := sqlvalue.QueryColumn[int64](ctx, db, `
 		SELECT id
 		FROM import_runs
 		WHERE status = 'previewed'
@@ -348,18 +354,6 @@ func pendingImportIDs(ctx context.Context, db *sql.DB) ([]int64, error) {
 	`)
 	if err != nil {
 		return nil, fmt.Errorf("load restored pending imports: %w", err)
-	}
-	defer rows.Close()
-	var ids []int64
-	for rows.Next() {
-		var id int64
-		if err := rows.Scan(&id); err != nil {
-			return nil, fmt.Errorf("scan restored pending import: %w", err)
-		}
-		ids = append(ids, id)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("iterate restored pending imports: %w", err)
 	}
 	return ids, nil
 }

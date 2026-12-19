@@ -13,7 +13,6 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
-	"time"
 
 	"github.com/tomasmik/goi/internal/contextio"
 	"github.com/tomasmik/goi/internal/securefile"
@@ -107,11 +106,11 @@ func validateRestorePaths(backupPath, databasePath string) error {
 }
 
 func requireDifferentPaths(firstPath, secondPath string) error {
-	firstResolved, err := resolvedPath(firstPath)
+	firstResolved, err := securefile.ResolvePath(firstPath)
 	if err != nil {
 		return fmt.Errorf("resolve first path: %w", err)
 	}
-	secondResolved, err := resolvedPath(secondPath)
+	secondResolved, err := securefile.ResolvePath(secondPath)
 	if err != nil {
 		return fmt.Errorf("resolve second path: %w", err)
 	}
@@ -140,85 +139,77 @@ func requireDifferentPaths(firstPath, secondPath string) error {
 }
 
 func pathWithinDirectory(directory, path string) (bool, error) {
-	directoryResolved, err := resolvedPath(directory)
+	directoryResolved, err := securefile.ResolvePath(directory)
 	if err != nil {
 		return false, err
 	}
-	pathResolved, err := resolvedPath(path)
+	pathResolved, err := securefile.ResolvePath(path)
 	if err != nil {
 		return false, err
 	}
-	relativePath, err := filepath.Rel(directoryResolved, pathResolved)
-	if err != nil {
-		return false, err
-	}
-	return relativePath == "." || (relativePath != ".." && !strings.HasPrefix(relativePath, ".."+string(filepath.Separator))), nil
+	return securefile.Contains(directoryResolved, pathResolved), nil
 }
 
-func resolvedPath(path string) (string, error) {
-	absolutePath, err := filepath.Abs(path)
-	if err != nil {
-		return "", err
-	}
-	missingParts := make([]string, 0)
-	currentPath := absolutePath
-	for {
-		resolvedPath, err := filepath.EvalSymlinks(currentPath)
-		if err == nil {
-			for index := len(missingParts) - 1; index >= 0; index-- {
-				resolvedPath = filepath.Join(resolvedPath, missingParts[index])
-			}
-			return filepath.Clean(resolvedPath), nil
-		}
-		if !errors.Is(err, os.ErrNotExist) {
-			return "", err
-		}
-		parent := filepath.Dir(currentPath)
-		if parent == currentPath {
-			return filepath.Clean(absolutePath), nil
-		}
-		missingParts = append(missingParts, filepath.Base(currentPath))
-		currentPath = parent
-	}
+type backupFile struct {
+	path string
+	info os.FileInfo
 }
 
 func PruneBackups(directory string, keep int, protectedPath string) error {
 	if keep < 1 {
 		return errors.New("backup retention must be at least one")
 	}
-	protectedPath, err := resolvedPath(protectedPath)
+	backups, err := prunableBackups(directory, protectedPath)
 	if err != nil {
-		return fmt.Errorf("resolve protected database path: %w", err)
+		return err
+	}
+	if len(backups) <= keep {
+		return nil
+	}
+	sort.Slice(backups, func(i, j int) bool { return backups[i].info.ModTime().After(backups[j].info.ModTime()) })
+	var pruneErrors []error
+	for _, backup := range backups[keep:] {
+		if err := removeOldBackup(backup); err != nil {
+			pruneErrors = append(pruneErrors, err)
+		}
+	}
+	if err := securefile.SyncDirectory(directory); err != nil {
+		pruneErrors = append(pruneErrors, fmt.Errorf("sync backup directory: %w", err))
+	}
+	return errors.Join(pruneErrors...)
+}
+
+// prunableBackups lists the Goi database backups in directory that have a
+// checksum file, leaving out protectedPath.
+func prunableBackups(directory, protectedPath string) ([]backupFile, error) {
+	protectedPath, err := securefile.ResolvePath(protectedPath)
+	if err != nil {
+		return nil, fmt.Errorf("resolve protected database path: %w", err)
 	}
 	protectedInfo, err := os.Stat(protectedPath)
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
-		return fmt.Errorf("inspect protected database path: %w", err)
+		return nil, fmt.Errorf("inspect protected database path: %w", err)
 	}
 	entries, err := os.ReadDir(directory)
 	if err != nil {
-		return fmt.Errorf("read backup directory: %w", err)
+		return nil, fmt.Errorf("read backup directory: %w", err)
 	}
-	type backupFile struct {
-		path    string
-		modTime time.Time
-		info    os.FileInfo
-	}
-	backups := make([]backupFile, 0)
+	var backups []backupFile
 	for _, entry := range entries {
 		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".sqlite") {
 			continue
 		}
 		candidatePath := filepath.Join(directory, entry.Name())
-		candidateResolved, err := resolvedPath(candidatePath)
+		candidateResolved, err := securefile.ResolvePath(candidatePath)
 		if err != nil {
-			return fmt.Errorf("resolve backup path %q: %w", entry.Name(), err)
+			return nil, fmt.Errorf("resolve backup path %q: %w", entry.Name(), err)
 		}
 		candidateInfo, err := os.Stat(candidatePath)
 		if errors.Is(err, os.ErrNotExist) {
 			continue
 		}
 		if err != nil {
-			return fmt.Errorf("inspect backup %q: %w", entry.Name(), err)
+			return nil, fmt.Errorf("inspect backup %q: %w", entry.Name(), err)
 		}
 		if !candidateInfo.Mode().IsRegular() {
 			continue
@@ -229,66 +220,55 @@ func PruneBackups(directory string, keep int, protectedPath string) error {
 		if _, err := os.Stat(candidatePath + ".sha256"); errors.Is(err, os.ErrNotExist) {
 			continue
 		} else if err != nil {
-			return fmt.Errorf("inspect backup checksum %q: %w", entry.Name(), err)
+			return nil, fmt.Errorf("inspect backup checksum %q: %w", entry.Name(), err)
 		}
 		isGoiDatabase, err := hasGoiApplicationID(candidatePath)
 		if errors.Is(err, os.ErrNotExist) {
 			continue
 		}
 		if err != nil {
-			return fmt.Errorf("inspect backup application ID %q: %w", entry.Name(), err)
+			return nil, fmt.Errorf("inspect backup application ID %q: %w", entry.Name(), err)
 		}
-		if !isGoiDatabase {
-			continue
+		if isGoiDatabase {
+			backups = append(backups, backupFile{path: candidatePath, info: candidateInfo})
 		}
-		backups = append(backups, backupFile{path: candidatePath, modTime: candidateInfo.ModTime(), info: candidateInfo})
 	}
-	sort.Slice(backups, func(i, j int) bool { return backups[i].modTime.After(backups[j].modTime) })
-	if len(backups) <= keep {
+	return backups, nil
+}
+
+// removeOldBackup deletes a backup and its sidecars unless another process is
+// writing it or it was replaced since it was listed.
+func removeOldBackup(backup backupFile) (returnErr error) {
+	lock, err := acquireBackupOutputLock(backup.path)
+	if errors.Is(err, errLockBusy) {
 		return nil
 	}
-	var pruneErrors []error
-	for _, backup := range backups[keep:] {
-		lock, err := acquireBackupOutputLock(backup.path)
-		if errors.Is(err, errLockBusy) {
-			continue
-		}
-		if err != nil {
-			pruneErrors = append(pruneErrors, fmt.Errorf("lock old backup %q: %w", backup.path, err))
-			continue
-		}
-		currentInfo, err := os.Stat(backup.path)
-		if errors.Is(err, os.ErrNotExist) || (err == nil && !os.SameFile(backup.info, currentInfo)) {
-			if closeErr := lock.Close(); closeErr != nil {
-				pruneErrors = append(pruneErrors, fmt.Errorf("close old backup lock %q: %w", backup.path, closeErr))
-			}
-			continue
-		}
-		if err != nil {
-			pruneErrors = append(pruneErrors, fmt.Errorf("recheck old backup %q: %w", backup.path, err))
-			if closeErr := lock.Close(); closeErr != nil {
-				pruneErrors = append(pruneErrors, fmt.Errorf("close old backup lock %q: %w", backup.path, closeErr))
-			}
-			continue
-		}
-		if err := os.Remove(backup.path); err != nil {
-			pruneErrors = append(pruneErrors, fmt.Errorf("remove old backup %q: %w", backup.path, err))
-		} else {
-			if err := os.Remove(backup.path + ".sha256"); err != nil && !errors.Is(err, os.ErrNotExist) {
-				pruneErrors = append(pruneErrors, fmt.Errorf("remove old backup checksum %q: %w", backup.path, err))
-			}
-			if err := os.RemoveAll(backup.path + ".imports"); err != nil {
-				pruneErrors = append(pruneErrors, fmt.Errorf("remove old pending import backup %q: %w", backup.path, err))
-			}
-		}
+	if err != nil {
+		return fmt.Errorf("lock old backup %q: %w", backup.path, err)
+	}
+	defer func() {
 		if err := lock.Close(); err != nil {
-			pruneErrors = append(pruneErrors, fmt.Errorf("close old backup lock %q: %w", backup.path, err))
+			returnErr = errors.Join(returnErr, fmt.Errorf("close old backup lock %q: %w", backup.path, err))
 		}
+	}()
+	currentInfo, err := os.Stat(backup.path)
+	if errors.Is(err, os.ErrNotExist) || (err == nil && !os.SameFile(backup.info, currentInfo)) {
+		return nil
 	}
-	if err := securefile.SyncDirectory(directory); err != nil {
-		pruneErrors = append(pruneErrors, fmt.Errorf("sync backup directory: %w", err))
+	if err != nil {
+		return fmt.Errorf("recheck old backup %q: %w", backup.path, err)
 	}
-	return errors.Join(pruneErrors...)
+	if err := os.Remove(backup.path); err != nil {
+		return fmt.Errorf("remove old backup %q: %w", backup.path, err)
+	}
+	var removeErrors []error
+	if err := os.Remove(backup.path + ".sha256"); err != nil && !errors.Is(err, os.ErrNotExist) {
+		removeErrors = append(removeErrors, fmt.Errorf("remove old backup checksum %q: %w", backup.path, err))
+	}
+	if err := os.RemoveAll(backup.path + ".imports"); err != nil {
+		removeErrors = append(removeErrors, fmt.Errorf("remove old pending import backup %q: %w", backup.path, err))
+	}
+	return errors.Join(removeErrors...)
 }
 
 func hasGoiApplicationID(path string) (matches bool, returnErr error) {

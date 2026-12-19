@@ -242,12 +242,7 @@ func (m *Manager) Test(ctx context.Context, value SettingsUpdate) error {
 		}
 	}
 	if provider.BaseURL != "" {
-		client, err := New(Config{
-			BaseURL:      provider.BaseURL,
-			Model:        provider.Model,
-			APIKey:       provider.APIKey,
-			Instructions: instructions,
-		})
+		client, err := provider.client(instructions)
 		if err != nil {
 			return settingsError(err.Error())
 		}
@@ -302,12 +297,7 @@ func (m *Manager) Generate(ctx context.Context, request Request) (Example, error
 	if provider.BaseURL == "" {
 		return Example{}, errors.New("example generation is not configured")
 	}
-	client, err := New(Config{
-		BaseURL:      provider.BaseURL,
-		Model:        provider.Model,
-		APIKey:       provider.APIKey,
-		Instructions: instructions,
-	})
+	client, err := provider.client(instructions)
 	if err != nil {
 		return Example{}, fmt.Errorf("configure example generator: %w", err)
 	}
@@ -335,12 +325,7 @@ func (m *Manager) Translate(ctx context.Context, text string) (Translation, erro
 	if translationProvider != TranslationProviderOpenAI || provider.BaseURL == "" {
 		return Translation{}, errors.New("translation is not configured")
 	}
-	client, err := New(Config{
-		BaseURL:      provider.BaseURL,
-		Model:        provider.Model,
-		APIKey:       provider.APIKey,
-		Instructions: instructions,
-	})
+	client, err := provider.client(instructions)
 	if err != nil {
 		return Translation{}, fmt.Errorf("configure translator: %w", err)
 	}
@@ -432,8 +417,12 @@ func validateProvider(provider ProviderSettings) error {
 	if provider.Model == "" {
 		return errors.New("model is required when a base URL is configured")
 	}
-	_, err := New(Config{BaseURL: provider.BaseURL, Model: provider.Model, APIKey: provider.APIKey})
+	_, err := provider.client(Instructions{})
 	return err
+}
+
+func (provider ProviderSettings) client(instructions Instructions) (*Client, error) {
+	return New(Config{BaseURL: provider.BaseURL, Model: provider.Model, APIKey: provider.APIKey, Instructions: instructions})
 }
 
 func readSettings(path string) (storedSettings, error) {

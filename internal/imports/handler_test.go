@@ -63,7 +63,7 @@ func TestTextImportPreviewsRowsBeforeSaving(t *testing.T) {
 		}
 	}
 	for _, expression := range []string{"猫", "犬"} {
-		count, err := store.vocabulary.ListCountFiltered(ctx, expression, vocabulary.ListFilterAll)
+		count, err := store.vocabulary.Count(ctx, expression, vocabulary.ListFilterAll)
 		if err != nil || count != 0 {
 			t.Fatalf("preview saved %q: count = %d, err = %v", expression, count, err)
 		}

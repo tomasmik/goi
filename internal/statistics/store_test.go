@@ -3,6 +3,7 @@ package statistics
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"path/filepath"
 	"testing"
 	"time"
@@ -174,9 +175,12 @@ func TestHideMistakeOnlyDismissesExistingFailures(t *testing.T) {
 	}
 
 	vocabularyID := insertMistakeVocabulary(t, db, "食べる")
+	store := NewStore(db, time.UTC)
+	if err := store.HideMistake(ctx, vocabularyID); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatalf("hide without a failure error = %v, want sql.ErrNoRows", err)
+	}
 	initialFailure := time.Now().UTC().Add(-time.Minute).Unix()
 	insertNormalFailure(t, db, vocabularyID, initialFailure)
-	store := NewStore(db, time.UTC)
 	if err := store.HideMistake(ctx, vocabularyID); err != nil {
 		t.Fatal(err)
 	}

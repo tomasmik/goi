@@ -4,8 +4,11 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
+
+	"github.com/tomasmik/goi/internal/sqlvalue"
 )
 
 type Store struct {
@@ -99,45 +102,24 @@ func (s *Store) ConfigureAccount(ctx context.Context, user User) (bool, error) {
 }
 
 func (s *Store) UnseenSubjectIDs(ctx context.Context, ids []int64) ([]int64, error) {
-	seen := make(map[int64]struct{})
-	for start := 0; start < len(ids); start += 250 {
-		end := min(start+250, len(ids))
-		arguments := make([]any, 0, end-start)
-		placeholders := make([]string, 0, end-start)
-		for _, id := range ids[start:end] {
-			arguments = append(arguments, id)
-			placeholders = append(placeholders, "?")
+	seen := make(map[int64]bool)
+	for chunk := range slices.Chunk(ids, 250) {
+		arguments := make([]any, len(chunk))
+		for index, id := range chunk {
+			arguments[index] = id
 		}
-		rows, err := s.db.QueryContext(ctx,
-			"SELECT subject_id FROM wanikani_subjects WHERE subject_id IN ("+strings.Join(placeholders, ",")+")",
+		known, err := sqlvalue.QueryColumn[int64](ctx, s.db,
+			"SELECT subject_id FROM wanikani_subjects WHERE subject_id IN ("+sqlvalue.Placeholders(len(chunk))+")",
 			arguments...,
 		)
 		if err != nil {
 			return nil, fmt.Errorf("load known WaniKani subjects: %w", err)
 		}
-		for rows.Next() {
-			var id int64
-			if err := rows.Scan(&id); err != nil {
-				rows.Close()
-				return nil, fmt.Errorf("scan known WaniKani subject: %w", err)
-			}
-			seen[id] = struct{}{}
-		}
-		if err := rows.Close(); err != nil {
-			return nil, fmt.Errorf("close known WaniKani subjects: %w", err)
-		}
-		if err := rows.Err(); err != nil {
-			return nil, fmt.Errorf("iterate known WaniKani subjects: %w", err)
+		for _, id := range known {
+			seen[id] = true
 		}
 	}
-
-	unseen := make([]int64, 0, len(ids)-len(seen))
-	for _, id := range ids {
-		if _, exists := seen[id]; !exists {
-			unseen = append(unseen, id)
-		}
-	}
-	return unseen, nil
+	return slices.DeleteFunc(slices.Clone(ids), func(id int64) bool { return seen[id] }), nil
 }
 
 func (s *Store) CompleteSync(ctx context.Context, user User, cursor, completedAt time.Time, subjects []SubjectMapping) error {

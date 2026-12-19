@@ -56,7 +56,7 @@ type application struct {
 	settings         *settings.Store
 	extensionTokens  *captureapi.Store
 	coverage         *coverage.Analyzer
-	googleDrive      *backups.GoogleDriveManager
+	googleDrive      *backups.GoogleDrive
 	backupStore      *backups.Store
 	backupService    *backups.Service
 	anki             *appimports.Store
@@ -182,15 +182,13 @@ func (app *application) initializeBackups(cfg config.Config, logger *slog.Logger
 	if err != nil {
 		return fmt.Errorf("initialize backup installation ID: %w", err)
 	}
-	app.googleDrive, err = backups.NewGoogleDriveManager(backups.GoogleDriveManagerConfig{
-		Drive: backups.GoogleDriveConfig{
-			ClientID:       cfg.GoogleDriveClientID,
-			ClientSecret:   cfg.GoogleDriveClientSecret,
-			RedirectURL:    cfg.BaseURL + "/settings/backups/google/callback",
-			CredentialPath: filepath.Join(cfg.DataDir, "google-drive.json"),
-			InstallationID: installationID,
-		},
+	app.googleDrive, err = backups.NewGoogleDrive(backups.GoogleDriveConfig{
+		ClientID:         cfg.GoogleDriveClientID,
+		ClientSecret:     cfg.GoogleDriveClientSecret,
 		ClientConfigPath: filepath.Join(cfg.DataDir, backups.GoogleDriveClientFilename),
+		RedirectURL:      cfg.BaseURL + "/settings/backups/google/callback",
+		CredentialPath:   filepath.Join(cfg.DataDir, "google-drive.json"),
+		InstallationID:   installationID,
 	})
 	if err != nil {
 		return fmt.Errorf("initialize Google Drive backups: %w", err)
@@ -308,7 +306,7 @@ func (app *application) registerHealthRoutes(router chi.Router) {
 
 func (app *application) registerNotFound(router chi.Router) {
 	router.NotFound(func(w http.ResponseWriter, _ *http.Request) {
-		app.renderer.NotFound(w, internalweb.NotFoundPage{
+		app.renderer.NotFound(w, internalweb.MessagePage{
 			Title:       "Page not found",
 			Heading:     "Page not found",
 			Message:     "The page may have been removed, or the link may be out of date.",

@@ -1253,3 +1253,14 @@ func renderedCandidateID(t *testing.T, body string, index int) string {
 	}
 	return id
 }
+
+func TestUserFacingErrorsAreNotServerErrors(t *testing.T) {
+	_, err := media.Prepare(media.KindImage, "frame.png", []byte("not an image"))
+	wrapped := fmt.Errorf("read upload: %w", err)
+	if status := responseStatus(wrapped); status != http.StatusUnprocessableEntity {
+		t.Fatalf("responseStatus = %d, want 422", status)
+	}
+	if message := publicError(wrapped); !strings.HasPrefix(message, "unsupported image media type") {
+		t.Fatalf("publicError = %q, want the upload's own message", message)
+	}
+}

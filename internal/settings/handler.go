@@ -81,7 +81,7 @@ func (h *Handler) get(w http.ResponseWriter, r *http.Request) {
 func (h *Handler) post(w http.ResponseWriter, r *http.Request) {
 	r.Body = http.MaxBytesReader(w, r.Body, 64<<10)
 	if err := r.ParseForm(); err != nil {
-		h.renderer.RenderStatus(w, http.StatusBadRequest, "not-found.html", internalweb.NotFoundPage{
+		h.renderer.Message(w, http.StatusBadRequest, internalweb.MessagePage{
 			Title:       "Could not save settings",
 			Heading:     "Could not save settings",
 			Message:     "The settings form is too large or invalid.",

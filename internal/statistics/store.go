@@ -87,6 +87,39 @@ func (s *Store) RecentMistakes(ctx context.Context, now time.Time) ([]Mistake, e
 	return s.RecentMistakesLimit(ctx, now, 0)
 }
 
+// RecentMistakesFrom matches failed reviews newer than its one argument
+// (RecentMistakesSince) that are not hidden and not since passed in a later session.
+const RecentMistakesFrom = `
+	FROM review_results rr
+	JOIN review_session_items rsi ON rsi.id = rr.session_item_id
+	JOIN review_sessions rs ON rs.id = rsi.session_id
+	JOIN vocabulary v ON v.id = rsi.vocabulary_id
+	LEFT JOIN mistake_visibility mv ON mv.vocabulary_id = rsi.vocabulary_id
+	WHERE rs.kind = 'normal'
+	  AND rr.srs_applied = 1
+	  AND rr.outcome = 'failure'
+	  AND rr.voided_at IS NULL
+	  AND rr.created_at >= ?
+	  AND v.status = 'active'
+	  AND (
+	      mv.hidden_at IS NULL
+	      OR rr.created_at > mv.hidden_at
+	  )
+	  AND NOT EXISTS (
+	      SELECT 1
+	      FROM review_results later
+	      JOIN review_session_items later_item ON later_item.id = later.session_item_id
+	      WHERE later_item.vocabulary_id = rsi.vocabulary_id
+	        AND later.outcome = 'success'
+	        AND later.voided_at IS NULL
+	        AND later.id > rr.id
+	        AND later_item.session_id <> rsi.session_id
+	  )`
+
+func RecentMistakesSince(now time.Time) int64 {
+	return now.UTC().Add(-24 * time.Hour).Unix()
+}
+
 func (s *Store) RecentMistakesLimit(ctx context.Context, now time.Time, limit int) ([]Mistake, error) {
 	if limit < 0 {
 		return nil, errors.New("recent mistake limit cannot be negative")
@@ -94,32 +127,11 @@ func (s *Store) RecentMistakesLimit(ctx context.Context, now time.Time, limit in
 	query := `
 		SELECT v.id, v.expression,
 		       v.pronunciation,
-		       COALESCE((SELECT m.text FROM meanings m WHERE m.vocabulary_id = v.id AND m.position = 0), '')
-		FROM review_results rr
-		JOIN review_session_items rsi ON rsi.id = rr.session_item_id
-		JOIN review_sessions rs ON rs.id = rsi.session_id
-		JOIN vocabulary v ON v.id = rsi.vocabulary_id
-		LEFT JOIN mistake_visibility mv ON mv.vocabulary_id = v.id
-		WHERE v.status = 'active'
-		  AND rs.kind = 'normal' AND rr.srs_applied = 1 AND rr.outcome = 'failure' AND rr.voided_at IS NULL
-		  AND rr.created_at >= ?
-		  AND (
-		      mv.hidden_at IS NULL
-		      OR rr.created_at > mv.hidden_at
-		  )
-		  AND NOT EXISTS (
-		      SELECT 1
-		      FROM review_results later
-		      JOIN review_session_items later_item ON later_item.id = later.session_item_id
-		      WHERE later_item.vocabulary_id = rsi.vocabulary_id
-		        AND later.outcome = 'success'
-		        AND later.voided_at IS NULL
-		        AND later.id > rr.id
-		        AND later_item.session_id <> rsi.session_id
-		  )
+		       COALESCE((SELECT m.text FROM meanings m WHERE m.vocabulary_id = v.id AND m.position = 0), '')` +
+		RecentMistakesFrom + `
 		GROUP BY v.id
 		ORDER BY MAX(rr.created_at) DESC`
-	args := []any{now.UTC().Add(-24 * time.Hour).Unix()}
+	args := []any{RecentMistakesSince(now)}
 	if limit > 0 {
 		query += " LIMIT ?"
 		args = append(args, limit)
@@ -144,42 +156,13 @@ func (s *Store) RecentMistakesLimit(ctx context.Context, now time.Time, limit in
 }
 
 func (s *Store) HideMistake(ctx context.Context, id int64) error {
-	now := time.Now().UTC().Unix()
+	now := time.Now().UTC()
 	result, err := s.db.ExecContext(ctx, `
 		INSERT INTO mistake_visibility (vocabulary_id, hidden_at)
-		SELECT v.id, ?
-		FROM vocabulary v
-		LEFT JOIN mistake_visibility mv ON mv.vocabulary_id = v.id
-		WHERE v.id = ?
-		  AND v.status = 'active'
-		  AND EXISTS (
-			SELECT 1
-			FROM review_results rr
-			JOIN review_session_items rsi ON rsi.id = rr.session_item_id
-			JOIN review_sessions rs ON rs.id = rsi.session_id
-			WHERE rsi.vocabulary_id = v.id
-			  AND rs.kind = 'normal'
-			  AND rr.srs_applied = 1
-			  AND rr.outcome = 'failure'
-			  AND rr.voided_at IS NULL
-			  AND rr.created_at >= ?
-			  AND (
-			      mv.hidden_at IS NULL
-			      OR rr.created_at > mv.hidden_at
-			  )
-			  AND NOT EXISTS (
-			      SELECT 1
-			      FROM review_results later
-			      JOIN review_session_items later_item ON later_item.id = later.session_item_id
-			      WHERE later_item.vocabulary_id = rsi.vocabulary_id
-			        AND later.outcome = 'success'
-			        AND later.voided_at IS NULL
-			        AND later.id > rr.id
-			        AND later_item.session_id <> rsi.session_id
-			  )
-		  )
+		SELECT ?, ?
+		WHERE ? IN (SELECT rsi.vocabulary_id`+RecentMistakesFrom+`)
 		ON CONFLICT(vocabulary_id) DO UPDATE
-		SET hidden_at = excluded.hidden_at`, now, id, now-int64(24*time.Hour/time.Second))
+		SET hidden_at = excluded.hidden_at`, id, now.Unix(), id, RecentMistakesSince(now))
 	if err != nil {
 		return fmt.Errorf("hide mistake: %w", err)
 	}

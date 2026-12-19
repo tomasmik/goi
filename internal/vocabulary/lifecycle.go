@@ -9,21 +9,8 @@ import (
 	"time"
 
 	"github.com/tomasmik/goi/internal/media"
+	"github.com/tomasmik/goi/internal/usererror"
 )
-
-type lifecycleError string
-
-func (err lifecycleError) Error() string {
-	return string(err)
-}
-
-func (err lifecycleError) UserMessage() string {
-	return string(err)
-}
-
-func lifecycleErrorf(format string, args ...any) error {
-	return lifecycleError(fmt.Sprintf(format, args...))
-}
 
 func (s *Store) ApplyAction(ctx context.Context, id int64, action Action) error {
 	tx, err := s.db.BeginTx(ctx, nil)
@@ -31,32 +18,33 @@ func (s *Store) ApplyAction(ctx context.Context, id int64, action Action) error 
 		return fmt.Errorf("begin vocabulary action: %w", err)
 	}
 	defer tx.Rollback()
-
 	state, err := loadLifecycleState(ctx, tx, id)
 	if err != nil {
 		return err
 	}
+	if err := applyAction(ctx, tx, id, action, state, time.Now().UTC().Unix()); err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit vocabulary action: %w", err)
+	}
+	return nil
+}
 
-	now := time.Now().UTC().Unix()
+func applyAction(ctx context.Context, tx *sql.Tx, id int64, action Action, state lifecycleState, now int64) error {
 	switch action {
 	case ActionSuspend:
-		if err := toggleSuspension(ctx, tx, id, state, now); err != nil {
-			return err
-		}
+		return toggleSuspension(ctx, tx, id, state, now)
 	case ActionArchive:
 		if err := ensureNoActiveStudy(ctx, tx, id); err != nil {
 			return err
 		}
-		if err := toggleArchive(ctx, tx, id, state, now); err != nil {
-			return err
-		}
+		return toggleArchive(ctx, tx, id, state, now)
 	case ActionReset:
 		if err := ensureNoActiveStudy(ctx, tx, id); err != nil {
 			return err
 		}
-		if err := resetProgress(ctx, tx, id, state, now); err != nil {
-			return err
-		}
+		return resetProgress(ctx, tx, id, state, now)
 	case ActionDelete:
 		if err := abandonActiveStudy(ctx, tx, id, now); err != nil {
 			return err
@@ -64,55 +52,54 @@ func (s *Store) ApplyAction(ctx context.Context, id int64, action Action) error 
 		if err := deleteVocabulary(ctx, tx, id, now); err != nil {
 			return err
 		}
-		if err := media.CollectUnusedInTx(ctx, tx); err != nil {
-			return err
-		}
+		return media.CollectUnusedInTx(ctx, tx)
 	case ActionHideLeech:
-		if _, err := tx.ExecContext(ctx, `
-			INSERT INTO mistake_visibility (vocabulary_id, leech_hidden_at) VALUES (?, ?)
-			ON CONFLICT(vocabulary_id) DO UPDATE SET leech_hidden_at = excluded.leech_hidden_at`, id, now); err != nil {
-			return fmt.Errorf("hide leech: %w", err)
-		}
+		return setLeechHidden(ctx, tx, id, sql.NullInt64{Int64: now, Valid: true})
 	case ActionRestoreLeech:
-		if _, err := tx.ExecContext(ctx, `
-			INSERT INTO mistake_visibility (vocabulary_id, leech_hidden_at) VALUES (?, NULL)
-			ON CONFLICT(vocabulary_id) DO UPDATE SET leech_hidden_at = NULL`, id); err != nil {
-			return fmt.Errorf("restore leech: %w", err)
-		}
+		return setLeechHidden(ctx, tx, id, sql.NullInt64{})
 	case ActionLearn:
-		if state.status != "unlearned" || state.srsID.Valid {
-			return lifecycleError("only words known elsewhere can be moved into lessons")
-		}
-		if !state.complete {
-			return lifecycleError("add a reading and meaning before moving this word to lessons")
-		}
-		if err := ensureNoActiveStudy(ctx, tx, id); err != nil {
-			return err
-		}
-		result, err := tx.ExecContext(ctx, `
-			UPDATE vocabulary
-			SET known_elsewhere_at = NULL, updated_at = ?, content_revision = content_revision + 1
-			WHERE id = ? AND status = 'unlearned' AND known_elsewhere_at IS NOT NULL`, now, id)
-		if err != nil {
-			return fmt.Errorf("move known vocabulary into lessons: %w", err)
-		}
-		if affected, err := result.RowsAffected(); err != nil {
-			return fmt.Errorf("check known vocabulary update: %w", err)
-		} else if affected != 1 {
-			return lifecycleError("this word is no longer marked as known elsewhere")
-		}
+		return moveKnownToLessons(ctx, tx, id, state, now)
 	case ActionMarkKnown:
 		if err := abandonActiveStudy(ctx, tx, id, now); err != nil {
 			return err
 		}
-		if err := markKnownElsewhere(ctx, tx, id, state, now); err != nil {
-			return err
-		}
-	default:
-		return fmt.Errorf("unsupported vocabulary action %q", action)
+		return markKnownElsewhere(ctx, tx, id, state, now)
 	}
-	if err := tx.Commit(); err != nil {
-		return fmt.Errorf("commit vocabulary action: %w", err)
+	return fmt.Errorf("unsupported vocabulary action %q", action)
+}
+
+func setLeechHidden(ctx context.Context, tx *sql.Tx, id int64, hiddenAt sql.NullInt64) error {
+	if _, err := tx.ExecContext(ctx, `
+		INSERT INTO mistake_visibility (vocabulary_id, leech_hidden_at) VALUES (?, ?)
+		ON CONFLICT(vocabulary_id) DO UPDATE SET leech_hidden_at = excluded.leech_hidden_at`, id, hiddenAt); err != nil {
+		return fmt.Errorf("update leech visibility: %w", err)
+	}
+	return nil
+}
+
+func moveKnownToLessons(ctx context.Context, tx *sql.Tx, id int64, state lifecycleState, now int64) error {
+	if state.status != "unlearned" || state.srsID.Valid {
+		return usererror.Error("only words known elsewhere can be moved into lessons")
+	}
+	if !state.complete {
+		return usererror.Error("add a reading and meaning before moving this word to lessons")
+	}
+	if err := ensureNoActiveStudy(ctx, tx, id); err != nil {
+		return err
+	}
+	result, err := tx.ExecContext(ctx, `
+		UPDATE vocabulary
+		SET known_elsewhere_at = NULL, updated_at = ?, content_revision = content_revision + 1
+		WHERE id = ? AND status = 'unlearned' AND known_elsewhere_at IS NOT NULL`, now, id)
+	if err != nil {
+		return fmt.Errorf("move known vocabulary into lessons: %w", err)
+	}
+	affected, err := result.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("check known vocabulary update: %w", err)
+	}
+	if affected != 1 {
+		return usererror.Error("this word is no longer marked as known elsewhere")
 	}
 	return nil
 }
@@ -160,7 +147,7 @@ func loadLifecycleState(ctx context.Context, tx *sql.Tx, id int64) (lifecycleSta
 
 func markKnownElsewhere(ctx context.Context, tx *sql.Tx, id int64, state lifecycleState, now int64) error {
 	if state.knownElsewhere {
-		return lifecycleError("this word is already marked as known elsewhere")
+		return usererror.Error("this word is already marked as known elsewhere")
 	}
 	switch state.status {
 	case "unlearned":
@@ -172,7 +159,7 @@ func markKnownElsewhere(ctx context.Context, tx *sql.Tx, id int64, state lifecyc
 			return fmt.Errorf("%s vocabulary has no SRS state", state.status)
 		}
 	case "archived":
-		return lifecycleError("restore archived vocabulary before marking it as known elsewhere")
+		return usererror.Error("restore archived vocabulary before marking it as known elsewhere")
 	default:
 		return fmt.Errorf("cannot mark vocabulary with status %q as known elsewhere", state.status)
 	}
@@ -188,7 +175,7 @@ func markKnownElsewhere(ctx context.Context, tx *sql.Tx, id int64, state lifecyc
 	if affected, err := result.RowsAffected(); err != nil {
 		return fmt.Errorf("check known vocabulary update: %w", err)
 	} else if affected != 1 {
-		return lifecycleError("this word is already marked as known elsewhere")
+		return usererror.Error("this word is already marked as known elsewhere")
 	}
 	if !state.srsID.Valid {
 		return nil
@@ -199,15 +186,27 @@ func markKnownElsewhere(ctx context.Context, tx *sql.Tx, id int64, state lifecyc
 	return resetLeechStateTx(ctx, tx, id, now)
 }
 
+// inconsistency reports a status that disagrees with the SRS state.
+func (state lifecycleState) inconsistency() error {
+	switch {
+	case state.status == "unlearned" && state.srsID.Valid:
+		return errors.New("unlearned vocabulary unexpectedly has an SRS state")
+	case (state.status == "active" || state.status == "suspended") && !state.srsID.Valid:
+		return fmt.Errorf("%s vocabulary has no SRS state", state.status)
+	case state.status == "active" && state.suspendedAt.Valid:
+		return errors.New("active vocabulary has a suspended SRS state")
+	case state.status == "suspended" && !state.suspendedAt.Valid:
+		return errors.New("suspended vocabulary has an active SRS state")
+	}
+	return nil
+}
+
 func toggleSuspension(ctx context.Context, tx *sql.Tx, id int64, state lifecycleState, now int64) error {
+	if err := state.inconsistency(); err != nil {
+		return err
+	}
 	switch state.status {
 	case "active":
-		if !state.srsID.Valid {
-			return errors.New("active vocabulary has no SRS state")
-		}
-		if state.suspendedAt.Valid {
-			return errors.New("active vocabulary has a suspended SRS state")
-		}
 		if _, err := tx.ExecContext(ctx, "UPDATE vocabulary SET status = 'suspended', updated_at = ? WHERE id = ?", now, id); err != nil {
 			return fmt.Errorf("suspend vocabulary: %w", err)
 		}
@@ -215,12 +214,6 @@ func toggleSuspension(ctx context.Context, tx *sql.Tx, id int64, state lifecycle
 			return fmt.Errorf("suspend SRS state: %w", err)
 		}
 	case "suspended":
-		if !state.srsID.Valid {
-			return errors.New("suspended vocabulary has no SRS state")
-		}
-		if !state.suspendedAt.Valid {
-			return errors.New("suspended vocabulary has an active SRS state")
-		}
 		if _, err := tx.ExecContext(ctx, "UPDATE vocabulary SET status = 'active', updated_at = ? WHERE id = ?", now, id); err != nil {
 			return fmt.Errorf("resume vocabulary: %w", err)
 		}
@@ -231,9 +224,9 @@ func toggleSuspension(ctx context.Context, tx *sql.Tx, id int64, state lifecycle
 			return fmt.Errorf("clear automatic leech suspension: %w", err)
 		}
 	case "unlearned":
-		return lifecycleError("unlearned vocabulary has no reviews to suspend")
+		return usererror.Error("unlearned vocabulary has no reviews to suspend")
 	case "archived":
-		return lifecycleError("restore archived vocabulary before changing its suspension")
+		return usererror.Error("restore archived vocabulary before changing its suspension")
 	default:
 		return fmt.Errorf("cannot change suspension for vocabulary with status %q", state.status)
 	}
@@ -255,27 +248,11 @@ func toggleArchive(ctx context.Context, tx *sql.Tx, id int64, state lifecycleSta
 		return nil
 	}
 
-	switch state.status {
-	case "unlearned":
-		if state.srsID.Valid {
-			return errors.New("unlearned vocabulary unexpectedly has an SRS state")
-		}
-	case "active":
-		if !state.srsID.Valid {
-			return errors.New("active vocabulary has no SRS state")
-		}
-		if state.suspendedAt.Valid {
-			return errors.New("active vocabulary has a suspended SRS state")
-		}
-	case "suspended":
-		if !state.srsID.Valid {
-			return errors.New("suspended vocabulary has no SRS state")
-		}
-		if !state.suspendedAt.Valid {
-			return errors.New("suspended vocabulary has an active SRS state")
-		}
-	default:
+	if state.status != "unlearned" && state.status != "active" && state.status != "suspended" {
 		return fmt.Errorf("cannot archive vocabulary with status %q", state.status)
+	}
+	if err := state.inconsistency(); err != nil {
+		return err
 	}
 	if _, err := tx.ExecContext(ctx, "UPDATE vocabulary SET status = 'archived', updated_at = ? WHERE id = ?", now, id); err != nil {
 		return fmt.Errorf("archive vocabulary: %w", err)
@@ -288,7 +265,7 @@ func resetProgress(ctx context.Context, tx *sql.Tx, id int64, state lifecycleSta
 		if state.status == "active" || state.status == "suspended" {
 			return fmt.Errorf("%s vocabulary has no SRS state", state.status)
 		}
-		return lifecycleError("vocabulary has no learning progress to reset")
+		return usererror.Error("vocabulary has no learning progress to reset")
 	}
 	if state.status == "unlearned" {
 		return errors.New("unlearned vocabulary unexpectedly has an SRS state")
@@ -302,10 +279,7 @@ func resetProgress(ctx context.Context, tx *sql.Tx, id int64, state lifecycleSta
 	if _, err := tx.ExecContext(ctx, "DELETE FROM srs_states WHERE vocabulary_id = ?", id); err != nil {
 		return fmt.Errorf("reset SRS state: %w", err)
 	}
-	if err := resetLeechStateTx(ctx, tx, id, now); err != nil {
-		return err
-	}
-	return nil
+	return resetLeechStateTx(ctx, tx, id, now)
 }
 
 func (s *Store) QueueMinedForLessonInTx(ctx context.Context, tx *sql.Tx, id int64, now time.Time) error {
@@ -325,7 +299,7 @@ func (s *Store) QueueMinedForLessonInTx(ctx context.Context, tx *sql.Tx, id int6
 		return nil
 	}
 	if strings.TrimSpace(pronunciation) == "" || meaningCount == 0 {
-		return lifecycleError("add a reading and meaning before moving this card to lessons")
+		return usererror.Error("add a reading and meaning before moving this card to lessons")
 	}
 
 	now = now.UTC()
@@ -421,7 +395,7 @@ func ensureNoActiveStudy(ctx context.Context, tx *sql.Tx, vocabularyID int64) er
 		ORDER BY rs.id
 		LIMIT 1`, vocabularyID).Scan(&sessionID)
 	if err == nil {
-		return lifecycleErrorf("vocabulary is still in review session %d", sessionID)
+		return usererror.Errorf("vocabulary is still in review session %d", sessionID)
 	}
 	if !errors.Is(err, sql.ErrNoRows) {
 		return fmt.Errorf("check active reviews: %w", err)
@@ -435,7 +409,7 @@ func ensureNoActiveStudy(ctx context.Context, tx *sql.Tx, vocabularyID int64) er
 		ORDER BY ls.id
 		LIMIT 1`, vocabularyID).Scan(&sessionID)
 	if err == nil {
-		return lifecycleErrorf("vocabulary is still in lesson session %d", sessionID)
+		return usererror.Errorf("vocabulary is still in lesson session %d", sessionID)
 	}
 	if !errors.Is(err, sql.ErrNoRows) {
 		return fmt.Errorf("check active lessons: %w", err)

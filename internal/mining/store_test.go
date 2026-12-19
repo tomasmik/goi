@@ -345,7 +345,7 @@ func TestCreatePreservesEncountersAndReplaysNonce(t *testing.T) {
 		t.Fatalf("repeated encounter = (%d, %t), first ID %d", second.ID, replayed, first.ID)
 	}
 
-	items, err := store.ListPageFiltered(ctx, StatusPending, "", "", maximumCapturePageSize, 0)
+	items, err := store.ListPage(ctx, StatusPending, "", "", maximumCapturePageSize, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -396,18 +396,18 @@ func TestListPageBoundsAndCountsStatus(t *testing.T) {
 	pendingIDs := insertMiningCaptures(t, ctx, db, StatusPending, 0, maximumCapturePageSize+1)
 	insertMiningCaptures(t, ctx, db, StatusDiscarded, 1000, 1)
 
-	count, err := store.ListCount(ctx, "")
+	count, err := store.Count(ctx, "", "", "")
 	if err != nil {
 		t.Fatal(err)
 	}
 	if count != maximumCapturePageSize+1 {
 		t.Fatalf("pending count = %d, want %d", count, maximumCapturePageSize+1)
 	}
-	first, err := store.ListPageFiltered(ctx, StatusPending, "", "", maximumCapturePageSize, 0)
+	first, err := store.ListPage(ctx, StatusPending, "", "", maximumCapturePageSize, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
-	second, err := store.ListPageFiltered(ctx, StatusPending, "", "", maximumCapturePageSize, maximumCapturePageSize)
+	second, err := store.ListPage(ctx, StatusPending, "", "", maximumCapturePageSize, maximumCapturePageSize)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -430,12 +430,12 @@ func TestListPageBoundsAndCountsStatus(t *testing.T) {
 		{name: "invalid status", status: Status("unknown"), limit: maximumCapturePageSize},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			if _, err := store.ListPageFiltered(ctx, test.status, "", "", test.limit, test.offset); err == nil {
+			if _, err := store.ListPage(ctx, test.status, "", "", test.limit, test.offset); err == nil {
 				t.Fatal("invalid mining page was accepted")
 			}
 		})
 	}
-	if _, err := store.ListCount(ctx, Status("unknown")); err == nil {
+	if _, err := store.Count(ctx, Status("unknown"), "", ""); err == nil {
 		t.Fatal("invalid mining count status was accepted")
 	}
 }

@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/tomasmik/goi/internal/examples"
+	"github.com/tomasmik/goi/internal/sqlvalue"
 )
 
 type State struct {
@@ -152,31 +153,37 @@ func (s *Store) loadSessionSummary(ctx context.Context, sessionID int64, state *
 		return fmt.Errorf("count queued review retries: %w", err)
 	}
 	if state.Status == "completed" {
-		if err := s.db.QueryRowContext(ctx, `
-			SELECT COALESCE(SUM(rr.first_attempt_correct_count), 0),
-			       COALESCE(SUM(rr.prompt_count), 0)
-			FROM review_results rr
-			JOIN review_session_items rsi ON rsi.id = rr.session_item_id
-			WHERE rsi.session_id = ? AND rr.voided_at IS NULL`, sessionID).Scan(
-			&state.FirstTryCorrect, &state.PromptCount,
-		); err != nil {
-			return fmt.Errorf("load review accuracy: %w", err)
-		}
-		state.RetriesComplete = state.Total - state.WordTotal
-		if state.Kind == "normal" || state.LessonSessionID > 0 {
-			var dueAt sql.NullInt64
-			if err := s.db.QueryRowContext(ctx, `
-				SELECT MIN(ss.due_at)
-				FROM srs_states ss
-				WHERE ss.vocabulary_id IN (
-					SELECT DISTINCT vocabulary_id FROM review_session_items WHERE session_id = ?
-				)`, sessionID).Scan(&dueAt); err != nil {
-				return fmt.Errorf("load next review time: %w", err)
-			}
-			if dueAt.Valid {
-				state.NextReviewAt = time.Unix(dueAt.Int64, 0).UTC()
-			}
-		}
+		return s.loadCompletedSessionStats(ctx, sessionID, state)
+	}
+	return nil
+}
+
+func (s *Store) loadCompletedSessionStats(ctx context.Context, sessionID int64, state *State) error {
+	if err := s.db.QueryRowContext(ctx, `
+		SELECT COALESCE(SUM(rr.first_attempt_correct_count), 0),
+		       COALESCE(SUM(rr.prompt_count), 0)
+		FROM review_results rr
+		JOIN review_session_items rsi ON rsi.id = rr.session_item_id
+		WHERE rsi.session_id = ? AND rr.voided_at IS NULL`, sessionID).Scan(
+		&state.FirstTryCorrect, &state.PromptCount,
+	); err != nil {
+		return fmt.Errorf("load review accuracy: %w", err)
+	}
+	state.RetriesComplete = state.Total - state.WordTotal
+	if state.Kind != "normal" && state.LessonSessionID == 0 {
+		return nil
+	}
+	var dueAt sql.NullInt64
+	if err := s.db.QueryRowContext(ctx, `
+		SELECT MIN(ss.due_at)
+		FROM srs_states ss
+		WHERE ss.vocabulary_id IN (
+			SELECT DISTINCT vocabulary_id FROM review_session_items WHERE session_id = ?
+		)`, sessionID).Scan(&dueAt); err != nil {
+		return fmt.Errorf("load next review time: %w", err)
+	}
+	if dueAt.Valid {
+		state.NextReviewAt = time.Unix(dueAt.Int64, 0).UTC()
 	}
 	return nil
 }
@@ -249,29 +256,13 @@ func (s *Store) loadLeechPresentation(ctx context.Context, state *State) error {
 }
 
 func (s *Store) loadAnswers(ctx context.Context, state *State) error {
-	rows, err := s.db.QueryContext(ctx, `SELECT text FROM meanings WHERE vocabulary_id = ? ORDER BY position`, state.VocabularyID)
+	meanings, err := sqlvalue.QueryColumn[string](ctx, s.db, `SELECT text FROM meanings WHERE vocabulary_id = ? ORDER BY position`, state.VocabularyID)
 	if err != nil {
 		return fmt.Errorf("load review meanings: %w", err)
 	}
-	defer rows.Close()
-	for rows.Next() {
-		var value string
-		if err := rows.Scan(&value); err != nil {
-			return fmt.Errorf("scan review meaning: %w", err)
-		}
-		state.Meanings = append(state.Meanings, value)
-	}
-	if err := rows.Err(); err != nil {
-		return fmt.Errorf("iterate review meanings: %w", err)
-	}
-	if err := rows.Close(); err != nil {
-		return fmt.Errorf("close review meanings: %w", err)
-	}
-	if err := s.db.QueryRowContext(ctx, `SELECT pronunciation FROM vocabulary WHERE id = ?`, state.VocabularyID).Scan(&state.Pronunciation); err != nil {
-		return fmt.Errorf("load review pronunciation: %w", err)
-	}
-	if err := s.db.QueryRowContext(ctx, `SELECT COALESCE(notes, '') FROM vocabulary WHERE id = ?`, state.VocabularyID).Scan(&state.Notes); err != nil {
-		return fmt.Errorf("load review notes: %w", err)
+	state.Meanings = append(state.Meanings, meanings...)
+	if err := s.db.QueryRowContext(ctx, `SELECT pronunciation, COALESCE(notes, '') FROM vocabulary WHERE id = ?`, state.VocabularyID).Scan(&state.Pronunciation, &state.Notes); err != nil {
+		return fmt.Errorf("load review pronunciation and notes: %w", err)
 	}
 	example, err := s.exampleStore.Preferred(ctx, state.VocabularyID)
 	if err == nil {

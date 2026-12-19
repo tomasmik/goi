@@ -37,7 +37,7 @@ func PendingRestoreGuard(dataDir string, renderer *internalweb.Renderer) func(ht
 				return
 			}
 
-			renderer.RenderStatus(w, http.StatusConflict, "not-found.html", internalweb.NotFoundPage{
+			renderer.Message(w, http.StatusConflict, internalweb.MessagePage{
 				Title:       "Restore waiting for restart",
 				Heading:     "Restart or cancel the restore first",
 				Message:     "Goi has paused changes so they are not lost when the backup is applied.",

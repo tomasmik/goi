@@ -42,10 +42,7 @@ func (h *Handler) previewPronunciation(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Pronunciation audio is unavailable.", http.StatusBadGateway)
 		return
 	}
-	w.Header().Set("Content-Type", upload.MimeType)
-	w.Header().Set("Cache-Control", "private, max-age=3600")
-	w.Header().Set("X-Content-Type-Options", "nosniff")
-	_, _ = w.Write(upload.Content)
+	media.WritePreview(w, upload)
 }
 
 func (h *Handler) searchPronunciations(w http.ResponseWriter, r *http.Request) {
@@ -54,48 +51,13 @@ func (h *Handler) searchPronunciations(w http.ResponseWriter, r *http.Request) {
 		h.notFound(w)
 		return
 	}
-	r.Body = http.MaxBytesReader(w, r.Body, ExampleFormBodyLimit)
-	if err := r.ParseForm(); err != nil {
-		h.renderPronunciationError(w, r, id, http.StatusBadRequest, "The pronunciation form is too large or invalid.")
+	item, expression, reading, ok := h.readPronunciationForm(w, r, id)
+	if !ok {
 		return
 	}
-	item, err := h.store.Get(r.Context(), id)
-	if errors.Is(err, sql.ErrNoRows) {
-		h.notFound(w)
-		return
-	}
-	if err != nil {
-		internalweb.InternalError(w, r, "could not load vocabulary", err)
-		return
-	}
-	expression := strings.TrimSpace(r.FormValue("expression"))
-	if expression == "" {
-		expression = item.Expression
-	}
-	reading := strings.TrimSpace(r.FormValue("pronunciation"))
-	recordings, searchErr := h.recordings.Search(r.Context(), expression, reading)
-	if searchErr == nil && len(recordings) == 1 {
-		revision, err := parseContentRevision(r.FormValue("content_revision"))
-		if err != nil {
-			h.renderPronunciationError(w, r, id, http.StatusConflict, err.Error())
-			return
-		}
-		err = h.setPronunciationAudio(r.Context(), id, recordings[0].ID, revision, expression, reading)
-		if errors.Is(err, ErrRevisionConflict) {
-			h.renderPronunciationError(w, r, id, http.StatusConflict, "This card changed in another tab. Reload it and find the recording again.")
-			return
-		}
-		if err != nil {
-			internalweb.LogError(r, "could not attach pronunciation audio", err)
-			h.renderPronunciationError(w, r, id, http.StatusOK, "Could not attach that recording. Try again later or upload an audio file.")
-			return
-		}
-		item, err = h.store.Get(r.Context(), id)
-		if err != nil {
-			internalweb.InternalError(w, r, "could not reload vocabulary", err)
-			return
-		}
-		h.renderer.Render(w, "vocabulary-edit.html", h.editPageFromForm(r, item, "Pronunciation audio added.", ""))
+	recordings, err := h.recordings.Search(r.Context(), expression, reading)
+	if err == nil && len(recordings) == 1 {
+		h.attachPronunciation(w, r, id, recordings[0].ID, expression, reading)
 		return
 	}
 	page := h.editPageFromForm(r, item, "", "")
@@ -104,8 +66,8 @@ func (h *Handler) searchPronunciations(w http.ResponseWriter, r *http.Request) {
 	}
 	page.PronunciationSearched = true
 	page.PronunciationResults = recordings
-	if searchErr != nil {
-		internalweb.LogError(r, "could not search pronunciation audio", searchErr)
+	if err != nil {
+		internalweb.LogError(r, "could not search pronunciation audio", err)
 		page.PronunciationError = "The open pronunciation library could not be reached. Try again or use the external search."
 	}
 	h.renderer.Render(w, "vocabulary-edit.html", page)
@@ -118,31 +80,43 @@ func (h *Handler) usePronunciation(w http.ResponseWriter, r *http.Request) {
 		h.notFound(w)
 		return
 	}
+	if _, expression, reading, ok := h.readPronunciationForm(w, r, id); ok {
+		h.attachPronunciation(w, r, id, recordingID, expression, reading)
+	}
+}
+
+func (h *Handler) readPronunciationForm(w http.ResponseWriter, r *http.Request, id int64) (Item, string, string, bool) {
 	r.Body = http.MaxBytesReader(w, r.Body, ExampleFormBodyLimit)
 	if err := r.ParseForm(); err != nil {
 		h.renderPronunciationError(w, r, id, http.StatusBadRequest, "The pronunciation form is too large or invalid.")
-		return
-	}
-	revision, err := parseContentRevision(r.FormValue("content_revision"))
-	if err != nil {
-		h.renderPronunciationError(w, r, id, http.StatusConflict, err.Error())
-		return
+		return Item{}, "", "", false
 	}
 	item, err := h.store.Get(r.Context(), id)
 	if errors.Is(err, sql.ErrNoRows) {
 		h.notFound(w)
-		return
+		return Item{}, "", "", false
 	}
 	if err != nil {
 		internalweb.InternalError(w, r, "could not load vocabulary", err)
-		return
+		return Item{}, "", "", false
 	}
 	expression := strings.TrimSpace(r.FormValue("expression"))
 	if expression == "" {
 		expression = item.Expression
 	}
-	reading := strings.TrimSpace(r.FormValue("pronunciation"))
-	err = h.setPronunciationAudio(r.Context(), id, recordingID, revision, expression, reading)
+	return item, expression, strings.TrimSpace(r.FormValue("pronunciation")), true
+}
+
+func (h *Handler) attachPronunciation(w http.ResponseWriter, r *http.Request, id, recordingID int64, expression, reading string) {
+	revision, err := parseContentRevision(r.FormValue("content_revision"))
+	if err != nil {
+		h.renderPronunciationError(w, r, id, http.StatusConflict, err.Error())
+		return
+	}
+	upload, err := h.recordings.Download(r.Context(), recordingID, expression, reading)
+	if err == nil {
+		err = h.store.SetPronunciationAudio(r.Context(), id, revision, upload)
+	}
 	if errors.Is(err, ErrRevisionConflict) {
 		h.renderPronunciationError(w, r, id, http.StatusConflict, "This card changed in another tab. Reload it and choose the recording again.")
 		return
@@ -152,20 +126,12 @@ func (h *Handler) usePronunciation(w http.ResponseWriter, r *http.Request) {
 		h.renderPronunciationError(w, r, id, http.StatusOK, "Could not attach that recording. Try again later or upload an audio file.")
 		return
 	}
-	item, err = h.store.Get(r.Context(), id)
+	item, err := h.store.Get(r.Context(), id)
 	if err != nil {
 		internalweb.InternalError(w, r, "could not reload vocabulary", err)
 		return
 	}
 	h.renderer.Render(w, "vocabulary-edit.html", h.editPageFromForm(r, item, "Pronunciation audio added.", ""))
-}
-
-func (h *Handler) setPronunciationAudio(ctx context.Context, id, recordingID, revision int64, expression, reading string) error {
-	upload, err := h.recordings.Download(ctx, recordingID, expression, reading)
-	if err != nil {
-		return err
-	}
-	return h.store.SetPronunciationAudio(ctx, id, revision, upload)
 }
 
 func (h *Handler) renderPronunciationError(w http.ResponseWriter, r *http.Request, id int64, status int, message string) {

@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"time"
 
+	"github.com/tomasmik/goi/internal/sqlvalue"
 	"github.com/tomasmik/goi/internal/vocabulary"
 )
 
@@ -227,49 +228,17 @@ func (s *Store) Result(ctx context.Context, runID int64) (ApplyResult, error) {
 	}
 
 	result := ApplyResult{Retryable: status == "failed"}
-	rows, err := s.db.QueryContext(ctx, `
-		SELECT action, COUNT(*)
-		FROM import_notes
-		WHERE run_id = ?
-		GROUP BY action`, runID)
-	if err != nil {
-		return ApplyResult{}, fmt.Errorf("count import outcomes: %w", err)
-	}
-	for rows.Next() {
-		var action string
-		var count int
-		if err := rows.Scan(&action, &count); err != nil {
-			rows.Close()
-			return ApplyResult{}, fmt.Errorf("scan import outcome: %w", err)
-		}
-		switch action {
-		case "created":
-			result.Created = count
-		case "skipped":
-			result.Skipped = count
-		case "failed":
-			result.Failed = count
-		default:
-			rows.Close()
-			return ApplyResult{}, fmt.Errorf("load import result: unknown note action %q", action)
-		}
-	}
-	if err := rows.Err(); err != nil {
-		rows.Close()
-		return ApplyResult{}, fmt.Errorf("iterate import outcomes: %w", err)
-	}
-	if err := rows.Close(); err != nil {
-		return ApplyResult{}, fmt.Errorf("close import outcomes: %w", err)
-	}
-
 	var errorCount int
 	if err := s.db.QueryRowContext(ctx, `
-		SELECT COUNT(*)
+		SELECT COALESCE(SUM(action = 'created'), 0),
+		       COALESCE(SUM(action = 'skipped'), 0),
+		       COALESCE(SUM(action = 'failed'), 0),
+		       COALESCE(SUM(NULLIF(error_message, '') IS NOT NULL), 0)
 		FROM import_notes
-		WHERE run_id = ? AND NULLIF(error_message, '') IS NOT NULL`, runID).Scan(&errorCount); err != nil {
-		return ApplyResult{}, fmt.Errorf("count import messages: %w", err)
+		WHERE run_id = ?`, runID).Scan(&result.Created, &result.Skipped, &result.Failed, &errorCount); err != nil {
+		return ApplyResult{}, fmt.Errorf("count import outcomes: %w", err)
 	}
-	messageRows, err := s.db.QueryContext(ctx, `
+	messages, err := sqlvalue.QueryColumn[string](ctx, s.db, `
 		SELECT error_message
 		FROM import_notes
 		WHERE run_id = ? AND NULLIF(error_message, '') IS NOT NULL
@@ -278,17 +247,7 @@ func (s *Store) Result(ctx context.Context, runID int64) (ApplyResult, error) {
 	if err != nil {
 		return ApplyResult{}, fmt.Errorf("load import messages: %w", err)
 	}
-	defer messageRows.Close()
-	for messageRows.Next() {
-		var message string
-		if err := messageRows.Scan(&message); err != nil {
-			return ApplyResult{}, fmt.Errorf("scan import message: %w", err)
-		}
-		result.Errors = append(result.Errors, message)
-	}
-	if err := messageRows.Err(); err != nil {
-		return ApplyResult{}, fmt.Errorf("iterate import messages: %w", err)
-	}
+	result.Errors = append(result.Errors, messages...)
 	result.OmittedErrors = errorCount - len(result.Errors)
 	return result, nil
 }

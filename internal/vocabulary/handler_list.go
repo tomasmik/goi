@@ -52,23 +52,23 @@ func (h *Handler) renderList(w http.ResponseWriter, r *http.Request, status int,
 	search := r.URL.Query().Get("q")
 	filter := normalizeListFilter(r.URL.Query().Get("status"))
 	sort := normalizeListSort(r.URL.Query().Get("sort"))
-	totalCount, err := h.store.ListCountFiltered(r.Context(), search, filter)
+	totalCount, err := h.store.Count(r.Context(), search, filter)
 	if err != nil {
 		internalweb.InternalError(w, r, "could not load vocabulary", err)
 		return
 	}
 	page, pageCount := vocabularyPage(r.URL.Query().Get("page"), totalCount)
-	items, err := h.store.ListPageSorted(r.Context(), search, filter, sort, vocabularyListPageSize, (page-1)*vocabularyListPageSize)
+	items, err := h.store.ListPage(r.Context(), search, filter, sort, vocabularyListPageSize, (page-1)*vocabularyListPageSize)
 	if err != nil {
 		internalweb.InternalError(w, r, "could not load vocabulary", err)
 		return
 	}
-	learningCount, err := h.store.StatusCount(r.Context(), ListFilterLearning)
+	learningCount, err := h.store.Count(r.Context(), "", ListFilterLearning)
 	if err != nil {
 		internalweb.InternalError(w, r, "could not load learning vocabulary count", err)
 		return
 	}
-	knownElsewhereCount, err := h.store.StatusCount(r.Context(), ListFilterKnown)
+	knownElsewhereCount, err := h.store.Count(r.Context(), "", ListFilterKnown)
 	if err != nil {
 		internalweb.InternalError(w, r, "could not load known-elsewhere count", err)
 		return
@@ -239,7 +239,7 @@ func (h *Handler) vocabularyFilterLinks(ctx context.Context, search string, acti
 	}
 	links := make([]ListFilterLink, 0, len(filters))
 	for _, filter := range filters {
-		count, err := h.store.StatusCount(ctx, filter.value)
+		count, err := h.store.Count(ctx, "", filter.value)
 		if err != nil {
 			count = 0
 		}

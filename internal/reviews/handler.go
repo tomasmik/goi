@@ -1,11 +1,13 @@
 package reviews
 
 import (
+	"context"
 	"database/sql"
 	"errors"
 	"net/http"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 
@@ -74,9 +76,9 @@ func (h *Handler) Routes(r chi.Router) {
 	r.Post("/reviews/session/{id}/show-answer", h.showAnswer)
 	r.Post("/reviews/session/{id}/synonym", h.addSynonym)
 	r.Post("/reviews/session/{id}/continue", h.continueReview)
-	r.Post("/reviews/session/{id}/pause", h.pause)
-	r.Post("/reviews/session/{id}/resume", h.resume)
-	r.Post("/reviews/session/{id}/undo", h.undo)
+	r.Post("/reviews/session/{id}/pause", h.sessionAction(h.store.Pause, "could not pause review"))
+	r.Post("/reviews/session/{id}/resume", h.sessionAction(h.store.Resume, "could not resume review"))
+	r.Post("/reviews/session/{id}/undo", h.sessionAction(h.store.Undo, "could not undo review"))
 	r.Post("/study/recent-lessons", h.study)
 	r.Post("/study/recent-mistakes", h.study)
 	r.Post("/study/current", h.study)
@@ -118,46 +120,22 @@ func (h *Handler) study(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
-	http.Redirect(w, r, "/reviews/session/"+strconv.FormatInt(sessionID, 10), http.StatusSeeOther)
+	http.Redirect(w, r, reviewSessionURL(sessionID), http.StatusSeeOther)
 }
 
-func (h *Handler) pause(w http.ResponseWriter, r *http.Request) {
-	sessionID, ok := internalweb.PathID(r)
-	if !ok {
-		h.notFound(w)
-		return
+func (h *Handler) sessionAction(action func(context.Context, int64) error, failure string) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		sessionID, ok := internalweb.PathID(r)
+		if !ok {
+			h.notFound(w)
+			return
+		}
+		if err := action(r.Context(), sessionID); err != nil {
+			h.writeStoreError(w, r, err, failure, sessionID)
+			return
+		}
+		http.Redirect(w, r, reviewSessionURL(sessionID), http.StatusSeeOther)
 	}
-	if err := h.store.Pause(r.Context(), sessionID); err != nil {
-		h.writeStoreError(w, r, err, "could not pause review", sessionID)
-		return
-	}
-	http.Redirect(w, r, "/reviews/session/"+strconv.FormatInt(sessionID, 10), http.StatusSeeOther)
-}
-
-func (h *Handler) resume(w http.ResponseWriter, r *http.Request) {
-	sessionID, ok := internalweb.PathID(r)
-	if !ok {
-		h.notFound(w)
-		return
-	}
-	if err := h.store.Resume(r.Context(), sessionID); err != nil {
-		h.writeStoreError(w, r, err, "could not resume review", sessionID)
-		return
-	}
-	http.Redirect(w, r, "/reviews/session/"+strconv.FormatInt(sessionID, 10), http.StatusSeeOther)
-}
-
-func (h *Handler) undo(w http.ResponseWriter, r *http.Request) {
-	sessionID, ok := internalweb.PathID(r)
-	if !ok {
-		h.notFound(w)
-		return
-	}
-	if err := h.store.Undo(r.Context(), sessionID); err != nil {
-		h.writeStoreError(w, r, err, "could not undo review", sessionID)
-		return
-	}
-	http.Redirect(w, r, "/reviews/session/"+strconv.FormatInt(sessionID, 10), http.StatusSeeOther)
 }
 
 func (h *Handler) launch(w http.ResponseWriter, r *http.Request) {
@@ -169,7 +147,7 @@ func (h *Handler) practice(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) renderLaunch(w http.ResponseWriter, r *http.Request, status int, message string) {
-	due, err := h.store.DueCount(r.Context())
+	due, err := h.store.DueCount(r.Context(), time.Now())
 	if err != nil {
 		internalweb.InternalError(w, r, "could not load due reviews", err)
 		return
@@ -219,7 +197,7 @@ func (h *Handler) start(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
-	http.Redirect(w, r, "/reviews/session/"+strconv.FormatInt(sessionID, 10), http.StatusSeeOther)
+	http.Redirect(w, r, reviewSessionURL(sessionID), http.StatusSeeOther)
 }
 
 func (h *Handler) session(w http.ResponseWriter, r *http.Request) {
@@ -251,6 +229,10 @@ func (h *Handler) session(w http.ResponseWriter, r *http.Request) {
 	if r.URL.Query().Get("corrected") == "1" {
 		page.Notice = "Answer marked correct."
 	}
+	h.renderSession(w, r, page)
+}
+
+func (h *Handler) renderSession(w http.ResponseWriter, r *http.Request, page SessionPage) {
 	if r.Header.Get("X-Goi-Fragment") == "review" {
 		h.renderer.Render(w, "review-session-body", page)
 		return
@@ -259,7 +241,7 @@ func (h *Handler) session(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) notFound(w http.ResponseWriter) {
-	h.renderer.NotFound(w, internalweb.NotFoundPage{
+	h.renderer.NotFound(w, internalweb.MessagePage{
 		Title:       "Review not found",
 		Heading:     "Review not found",
 		Message:     "This review session may have ended, or the link may be out of date.",
@@ -317,11 +299,7 @@ func (h *Handler) answer(w http.ResponseWriter, r *http.Request) {
 				Retry:    before.ActiveRetry,
 			},
 		}
-		if r.Header.Get("X-Goi-Fragment") == "review" {
-			h.renderer.Render(w, "review-session-body", page)
-			return
-		}
-		h.renderer.Render(w, "review-session.html", page)
+		h.renderSession(w, r, page)
 		return
 	}
 
@@ -336,11 +314,7 @@ func (h *Handler) answer(w http.ResponseWriter, r *http.Request) {
 	}
 	page := SessionPage{Title: "Review", CSRFToken: internalweb.CSRFToken(r), State: state}
 	page.Confirmation = &AnswerConfirmation{PromptID: promptID, Answer: answer}
-	if r.Header.Get("X-Goi-Fragment") == "review" {
-		h.renderer.Render(w, "review-session-body", page)
-		return
-	}
-	h.renderer.Render(w, "review-session.html", page)
+	h.renderSession(w, r, page)
 }
 
 func (h *Handler) confirmAnswer(w http.ResponseWriter, r *http.Request) {
@@ -407,11 +381,7 @@ func (h *Handler) revealAnswer(w http.ResponseWriter, r *http.Request) {
 	page := SessionPage{
 		Title: "Review", CSRFToken: internalweb.CSRFToken(r), State: state, Revealed: true,
 	}
-	if r.Header.Get("X-Goi-Fragment") == "review" {
-		h.renderer.Render(w, "review-session-body", page)
-		return
-	}
-	h.renderer.Render(w, "review-session.html", page)
+	h.renderSession(w, r, page)
 }
 
 func (h *Handler) gradeAnswer(w http.ResponseWriter, r *http.Request) {
@@ -426,10 +396,7 @@ func (h *Handler) gradeAnswer(w http.ResponseWriter, r *http.Request) {
 	}
 	grade := r.FormValue("grade")
 	if grade != "again" && grade != "good" {
-		h.renderRecovery(
-			w, http.StatusBadRequest, "Grade could not be submitted",
-			"Choose Again or Good and try again.", reviewSessionURL(sessionID), "Back to review",
-		)
+		h.renderRecovery(w, http.StatusBadRequest, "Grade could not be submitted", "Choose Again or Good and try again.", sessionID)
 		return
 	}
 	if _, err := h.store.Grade(r.Context(), sessionID, promptID, grade == "good"); err != nil {
@@ -483,55 +450,22 @@ func (h *Handler) addSynonym(w http.ResponseWriter, r *http.Request) {
 		h.notFound(w)
 		return
 	}
-	r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
-	if err := r.ParseForm(); err != nil {
-		h.renderRecovery(
-			w,
-			http.StatusBadRequest,
-			"Synonym could not be added",
-			"The submitted synonym could not be read. Return to the review and try again.",
-			reviewSessionURL(sessionID),
-			"Back to review",
-		)
-		return
-	}
-	promptID, err := strconv.ParseInt(r.FormValue("prompt_id"), 10, 64)
-	if err != nil || promptID <= 0 {
-		h.renderRecovery(
-			w,
-			http.StatusBadRequest,
-			"Synonym could not be added",
-			"The submitted review prompt is invalid. Return to the review and try again.",
-			reviewSessionURL(sessionID),
-			"Back to review",
-		)
+	const heading = "Synonym could not be added"
+	promptID, ok := h.readPromptForm(w, r, sessionID, heading, "The submitted synonym could not be read.")
+	if !ok {
 		return
 	}
 	rejectedAnswer := r.FormValue("rejected_answer")
 	if rejectedAnswer == "" || cleanRejectedMeaning(rejectedAnswer) != rejectedAnswer {
-		h.renderRecovery(
-			w,
-			http.StatusBadRequest,
-			"Synonym could not be added",
-			"The submitted rejected answer is invalid. Return to the review and try again.",
-			reviewSessionURL(sessionID),
-			"Back to review",
-		)
+		h.renderRecovery(w, http.StatusBadRequest, heading, "The submitted rejected answer is invalid. Return to the review and try again.", sessionID)
 		return
 	}
 	synonym := r.FormValue("synonym")
 	if synonym == "" {
 		synonym = rejectedAnswer
 	}
-	if synonym == "" || cleanRejectedMeaning(synonym) != synonym {
-		h.renderRecovery(
-			w,
-			http.StatusBadRequest,
-			"Synonym could not be added",
-			"Enter a short meaning and try again.",
-			reviewSessionURL(sessionID),
-			"Back to review",
-		)
+	if cleanRejectedMeaning(synonym) != synonym {
+		h.renderRecovery(w, http.StatusBadRequest, heading, "Enter a short meaning and try again.", sessionID)
 		return
 	}
 	if _, err := h.store.AddEditedSynonym(r.Context(), sessionID, promptID, rejectedAnswer, synonym); err != nil {
@@ -594,50 +528,23 @@ func (h *Handler) continueReview(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) parseAnswer(w http.ResponseWriter, r *http.Request, sessionID int64) (int64, string, bool) {
-	r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
-	if err := r.ParseForm(); err != nil {
-		h.renderRecovery(
-			w,
-			http.StatusBadRequest,
-			"Answer could not be submitted",
-			"The answer could not be read. Return to the review and try again.",
-			reviewSessionURL(sessionID),
-			"Back to review",
-		)
-		return 0, "", false
-	}
-	promptID, err := strconv.ParseInt(r.FormValue("prompt_id"), 10, 64)
-	if err != nil || promptID <= 0 {
-		h.renderRecovery(
-			w,
-			http.StatusBadRequest,
-			"Answer could not be submitted",
-			"The submitted review prompt is invalid. Return to the review and try again.",
-			reviewSessionURL(sessionID),
-			"Back to review",
-		)
-		return 0, "", false
-	}
-	return promptID, r.FormValue("answer"), true
+	promptID, ok := h.readPromptForm(w, r, sessionID, "Answer could not be submitted", "The answer could not be read.")
+	return promptID, r.FormValue("answer"), ok
 }
 
 func (h *Handler) parsePromptID(w http.ResponseWriter, r *http.Request, sessionID int64) (int64, bool) {
+	return h.readPromptForm(w, r, sessionID, "Review action could not be submitted", "The review action could not be read.")
+}
+
+func (h *Handler) readPromptForm(w http.ResponseWriter, r *http.Request, sessionID int64, heading, unreadable string) (int64, bool) {
 	r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
 	if err := r.ParseForm(); err != nil {
-		h.renderRecovery(
-			w, http.StatusBadRequest, "Review action could not be submitted",
-			"The review action could not be read. Return to the review and try again.",
-			reviewSessionURL(sessionID), "Back to review",
-		)
+		h.renderRecovery(w, http.StatusBadRequest, heading, unreadable+" Return to the review and try again.", sessionID)
 		return 0, false
 	}
 	promptID, err := strconv.ParseInt(r.FormValue("prompt_id"), 10, 64)
 	if err != nil || promptID <= 0 {
-		h.renderRecovery(
-			w, http.StatusBadRequest, "Review action could not be submitted",
-			"The submitted review prompt is invalid. Return to the review and try again.",
-			reviewSessionURL(sessionID), "Back to review",
-		)
+		h.renderRecovery(w, http.StatusBadRequest, heading, "The submitted review prompt is invalid. Return to the review and try again.", sessionID)
 		return 0, false
 	}
 	return promptID, true
@@ -645,26 +552,19 @@ func (h *Handler) parsePromptID(w http.ResponseWriter, r *http.Request, sessionI
 
 func (h *Handler) writeStoreError(w http.ResponseWriter, r *http.Request, err error, fallback string, sessionID int64) {
 	if message, ok := internalweb.UserErrorMessage(err); ok {
-		h.renderRecovery(
-			w,
-			http.StatusConflict,
-			"Review changed",
-			message,
-			reviewSessionURL(sessionID),
-			"Return to review",
-		)
+		h.renderRecovery(w, http.StatusConflict, "Review changed", message, sessionID)
 		return
 	}
 	internalweb.InternalError(w, r, fallback, err)
 }
 
-func (h *Handler) renderRecovery(w http.ResponseWriter, status int, heading, message, returnURL, returnLabel string) {
-	h.renderer.RenderStatus(w, status, "not-found.html", internalweb.NotFoundPage{
+func (h *Handler) renderRecovery(w http.ResponseWriter, status int, heading, message string, sessionID int64) {
+	h.renderer.Message(w, status, internalweb.MessagePage{
 		Title:       heading,
 		Heading:     heading,
 		Message:     message,
-		ReturnURL:   returnURL,
-		ReturnLabel: returnLabel,
+		ReturnURL:   reviewSessionURL(sessionID),
+		ReturnLabel: "Back to review",
 	})
 }
 

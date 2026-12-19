@@ -1,6 +1,7 @@
 package reviews
 
 import (
+	"slices"
 	"strings"
 
 	"golang.org/x/text/unicode/norm"
@@ -142,15 +143,9 @@ func stripMeaningPrefix(value string) string {
 }
 
 func appendUnique(values *[]string, value string) {
-	if value == "" {
-		return
+	if value != "" && !slices.Contains(*values, value) {
+		*values = append(*values, value)
 	}
-	for _, existing := range *values {
-		if existing == value {
-			return
-		}
-	}
-	*values = append(*values, value)
 }
 
 func removeParentheticalText(value string) string {

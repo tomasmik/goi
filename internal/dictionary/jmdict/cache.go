@@ -381,43 +381,50 @@ func (w cacheWriter) insertEntry(entry Entry) error {
 		}
 	}
 	for _, sense := range entry.Senses {
-		result, err := w.tx.ExecContext(w.ctx, `INSERT INTO jmdict_senses (ent_seq, position, usually_kana) VALUES (?, ?, ?)`, entry.Sequence, sense.Number, sense.UsuallyKana)
-		if err != nil {
-			return fmt.Errorf("insert sense for JMdict entry %d: %w", entry.Sequence, err)
+		if err := w.insertSense(entry.Sequence, sense, kanjiIDs, readingIDs); err != nil {
+			return err
 		}
-		senseID, err := result.LastInsertId()
-		if err != nil {
-			return fmt.Errorf("read JMdict sense ID: %w", err)
+	}
+	return nil
+}
+
+func (w cacheWriter) insertSense(sequence int64, sense Sense, kanjiIDs, readingIDs map[string]int64) error {
+	result, err := w.tx.ExecContext(w.ctx, `INSERT INTO jmdict_senses (ent_seq, position, usually_kana) VALUES (?, ?, ?)`, sequence, sense.Number, sense.UsuallyKana)
+	if err != nil {
+		return fmt.Errorf("insert sense for JMdict entry %d: %w", sequence, err)
+	}
+	senseID, err := result.LastInsertId()
+	if err != nil {
+		return fmt.Errorf("read JMdict sense ID: %w", err)
+	}
+	for _, text := range sense.RestrictedKanji {
+		id, ok := kanjiIDs[text]
+		if !ok {
+			return fmt.Errorf("JMdict entry %d sense restriction %q has no written form", sequence, text)
 		}
-		for _, text := range sense.RestrictedKanji {
-			id, ok := kanjiIDs[text]
-			if !ok {
-				return fmt.Errorf("JMdict entry %d sense restriction %q has no written form", entry.Sequence, text)
-			}
-			if _, err := w.tx.ExecContext(w.ctx, `INSERT INTO jmdict_sense_kanji (sense_id, kanji_id) VALUES (?, ?)`, senseID, id); err != nil {
-				return fmt.Errorf("insert JMdict sense written restriction: %w", err)
-			}
+		if _, err := w.tx.ExecContext(w.ctx, `INSERT INTO jmdict_sense_kanji (sense_id, kanji_id) VALUES (?, ?)`, senseID, id); err != nil {
+			return fmt.Errorf("insert JMdict sense written restriction: %w", err)
 		}
-		for _, text := range sense.RestrictedReadings {
-			id, ok := readingIDs[text]
-			if !ok {
-				return fmt.Errorf("JMdict entry %d sense restriction %q has no reading", entry.Sequence, text)
-			}
-			if _, err := w.tx.ExecContext(w.ctx, `INSERT INTO jmdict_sense_reading (sense_id, reading_id) VALUES (?, ?)`, senseID, id); err != nil {
-				return fmt.Errorf("insert JMdict sense reading restriction: %w", err)
-			}
+	}
+	for _, text := range sense.RestrictedReadings {
+		id, ok := readingIDs[text]
+		if !ok {
+			return fmt.Errorf("JMdict entry %d sense restriction %q has no reading", sequence, text)
 		}
-		for index, gloss := range sense.Glosses {
-			if _, err := w.tx.ExecContext(w.ctx, `
-				INSERT INTO jmdict_glosses (sense_id, position, text, language, gloss_type)
-				VALUES (?, ?, ?, ?, ?)`, senseID, index, gloss.Text, gloss.Language, gloss.Type); err != nil {
-				return fmt.Errorf("insert JMdict gloss: %w", err)
-			}
+		if _, err := w.tx.ExecContext(w.ctx, `INSERT INTO jmdict_sense_reading (sense_id, reading_id) VALUES (?, ?)`, senseID, id); err != nil {
+			return fmt.Errorf("insert JMdict sense reading restriction: %w", err)
 		}
-		for index, partOfSpeech := range sense.PartsOfSpeech {
-			if _, err := w.tx.ExecContext(w.ctx, `INSERT INTO jmdict_pos (sense_id, position, value) VALUES (?, ?, ?)`, senseID, index, partOfSpeech); err != nil {
-				return fmt.Errorf("insert JMdict part of speech: %w", err)
-			}
+	}
+	for index, gloss := range sense.Glosses {
+		if _, err := w.tx.ExecContext(w.ctx, `
+			INSERT INTO jmdict_glosses (sense_id, position, text, language, gloss_type)
+			VALUES (?, ?, ?, ?, ?)`, senseID, index, gloss.Text, gloss.Language, gloss.Type); err != nil {
+			return fmt.Errorf("insert JMdict gloss: %w", err)
+		}
+	}
+	for index, partOfSpeech := range sense.PartsOfSpeech {
+		if _, err := w.tx.ExecContext(w.ctx, `INSERT INTO jmdict_pos (sense_id, position, value) VALUES (?, ?, ?)`, senseID, index, partOfSpeech); err != nil {
+			return fmt.Errorf("insert JMdict part of speech: %w", err)
 		}
 	}
 	return nil

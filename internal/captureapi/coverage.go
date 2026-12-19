@@ -1,9 +1,6 @@
 package captureapi
 
 import (
-	"encoding/json"
-	"errors"
-	"mime"
 	"net/http"
 	"unicode/utf8"
 
@@ -26,30 +23,8 @@ func (h *Handler) analyzeCoverage(w http.ResponseWriter, r *http.Request) {
 	if !h.authorize(w, r) {
 		return
 	}
-	if h.coverage == nil {
-		writeAPIError(w, http.StatusServiceUnavailable, "coverage_unavailable", "coverage analysis is unavailable")
-		return
-	}
-	mediaType, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
-	if err != nil || mediaType != "application/json" {
-		writeAPIError(w, http.StatusUnsupportedMediaType, "unsupported_media_type", "Content-Type must be application/json")
-		return
-	}
-
-	r.Body = http.MaxBytesReader(w, r.Body, CoverageBodyLimit)
-	decoder := json.NewDecoder(r.Body)
-	decoder.DisallowUnknownFields()
-	var request *coverageRequest
-	if err := decoder.Decode(&request); err != nil {
-		writeCoverageDecodeError(w, err)
-		return
-	}
-	if request == nil {
-		writeAPIError(w, http.StatusBadRequest, "invalid_json", "request body must contain one valid JSON object")
-		return
-	}
-	if err := rejectTrailingJSON(decoder); err != nil {
-		writeCoverageDecodeError(w, err)
+	var request coverageRequest
+	if !decodeJSON(w, r, CoverageBodyLimit, &request) {
 		return
 	}
 	if message := validateCoverageBlocks(request.Blocks); message != "" {
@@ -64,15 +39,6 @@ func (h *Handler) analyzeCoverage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, result)
-}
-
-func writeCoverageDecodeError(w http.ResponseWriter, err error) {
-	var maxBytesError *http.MaxBytesError
-	if errors.As(err, &maxBytesError) {
-		writeAPIError(w, http.StatusRequestEntityTooLarge, "body_too_large", "request body exceeds 2 MiB")
-		return
-	}
-	writeAPIError(w, http.StatusBadRequest, "invalid_json", "request body must contain one valid JSON object")
 }
 
 func validateCoverageBlocks(blocks []coverage.Block) string {

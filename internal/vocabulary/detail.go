@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/tomasmik/goi/internal/sqlvalue"
 	"github.com/tomasmik/goi/internal/srs"
 )
 
@@ -112,22 +113,9 @@ func (s *Store) loadReviewHistory(ctx context.Context, vocabularyID int64) ([]Re
 }
 
 func (s *Store) loadMeanings(ctx context.Context, vocabularyID int64) ([]string, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT text FROM meanings WHERE vocabulary_id = ? ORDER BY position`, vocabularyID)
+	meanings, err := sqlvalue.QueryColumn[string](ctx, s.db, `SELECT text FROM meanings WHERE vocabulary_id = ? ORDER BY position`, vocabularyID)
 	if err != nil {
 		return nil, fmt.Errorf("load meanings: %w", err)
-	}
-	defer rows.Close()
-
-	var meanings []string
-	for rows.Next() {
-		var meaning string
-		if err := rows.Scan(&meaning); err != nil {
-			return nil, fmt.Errorf("scan meaning: %w", err)
-		}
-		meanings = append(meanings, meaning)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("iterate meanings: %w", err)
 	}
 	return meanings, nil
 }

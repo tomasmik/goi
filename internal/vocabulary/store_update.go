@@ -32,22 +32,14 @@ func (s *Store) Update(ctx context.Context, id, expectedRevision int64, input Cr
 	if expectedRevision <= 0 || currentRevision != expectedRevision {
 		return revisionConflictError{}
 	}
-	validated, err := validateInputForUpdate(input, allowSparse)
+	validated, err := validateInput(input, allowSparse)
 	if err != nil {
 		return err
 	}
 	normalizedExpression := textnorm.Normalize(validated.expression)
 	if normalizedExpression != currentNormalizedExpression {
-		var existingID int64
-		err = tx.QueryRowContext(ctx, `
-			SELECT id FROM vocabulary
-			WHERE normalized_expression = ? AND id <> ?
-			ORDER BY is_duplicate, id LIMIT 1`, normalizedExpression, id).Scan(&existingID)
-		if err == nil {
-			return duplicateError{id: existingID}
-		}
-		if !errors.Is(err, sql.ErrNoRows) {
-			return fmt.Errorf("check duplicate expression: %w", err)
+		if err := rejectDuplicate(ctx, tx, normalizedExpression, id); err != nil {
+			return err
 		}
 	}
 	result, err := tx.ExecContext(ctx, `
@@ -63,10 +55,11 @@ func (s *Store) Update(ctx context.Context, id, expectedRevision int64, input Cr
 	if err != nil {
 		return fmt.Errorf("update vocabulary: %w", err)
 	}
-	if affected, err := result.RowsAffected(); err != nil || affected != 1 {
-		if err != nil {
-			return fmt.Errorf("check vocabulary update: %w", err)
-		}
+	affected, err := result.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("check vocabulary update: %w", err)
+	}
+	if affected != 1 {
 		return revisionConflictError{}
 	}
 	if _, err := tx.ExecContext(ctx, "DELETE FROM meanings WHERE vocabulary_id = ?", id); err != nil {
@@ -75,31 +68,14 @@ func (s *Store) Update(ctx context.Context, id, expectedRevision int64, input Cr
 	if err := insertVocabularyText(ctx, tx, id, validated); err != nil {
 		return err
 	}
-	for _, change := range []struct {
-		purpose string
-		upload  *media.Upload
-		remove  bool
-	}{
-		{purpose: "pronunciation", upload: validated.audio, remove: validated.removeAudio},
-		{purpose: "picture", upload: validated.picture, remove: validated.removePicture},
-	} {
-		if change.upload == nil && !change.remove {
-			continue
-		}
-		if _, err := tx.ExecContext(ctx, "DELETE FROM vocabulary_media WHERE vocabulary_id = ? AND purpose = ?", id, change.purpose); err != nil {
-			return fmt.Errorf("replace %s association: %w", change.purpose, err)
-		}
-		if change.upload == nil {
-			continue
-		}
-		mediaID, err := media.SaveInTx(ctx, tx, *change.upload, now)
-		if err != nil {
+	if validated.audio != nil || validated.removeAudio {
+		if err := replaceMediaTx(ctx, tx, id, "pronunciation", validated.audio, now); err != nil {
 			return err
 		}
-		if _, err := tx.ExecContext(ctx, `
-			INSERT INTO vocabulary_media (vocabulary_id, purpose, media_id)
-			VALUES (?, ?, ?)`, id, change.purpose, mediaID); err != nil {
-			return fmt.Errorf("associate updated media: %w", err)
+	}
+	if validated.picture != nil || validated.removePicture {
+		if err := replaceMediaTx(ctx, tx, id, "picture", validated.picture, now); err != nil {
+			return err
 		}
 	}
 	if err := media.CollectUnusedInTx(ctx, tx); err != nil {
@@ -142,17 +118,8 @@ func (s *Store) SetPronunciationAudio(ctx context.Context, id, expectedRevision 
 		}
 		return revisionConflictError{}
 	}
-	if _, err := tx.ExecContext(ctx, "DELETE FROM vocabulary_media WHERE vocabulary_id = ? AND purpose = 'pronunciation'", id); err != nil {
-		return fmt.Errorf("replace pronunciation audio: %w", err)
-	}
-	mediaID, err := media.SaveInTx(ctx, tx, upload, now)
-	if err != nil {
+	if err := replaceMediaTx(ctx, tx, id, "pronunciation", &upload, now); err != nil {
 		return err
-	}
-	if _, err := tx.ExecContext(ctx, `
-		INSERT INTO vocabulary_media (vocabulary_id, purpose, media_id)
-		VALUES (?, 'pronunciation', ?)`, id, mediaID); err != nil {
-		return fmt.Errorf("associate pronunciation audio: %w", err)
 	}
 	if err := media.CollectUnusedInTx(ctx, tx); err != nil {
 		return err
@@ -161,4 +128,40 @@ func (s *Store) SetPronunciationAudio(ctx context.Context, id, expectedRevision 
 		return fmt.Errorf("commit pronunciation audio update: %w", err)
 	}
 	return nil
+}
+
+func replaceMediaTx(ctx context.Context, tx *sql.Tx, id int64, purpose string, upload *media.Upload, now time.Time) error {
+	if _, err := tx.ExecContext(ctx, "DELETE FROM vocabulary_media WHERE vocabulary_id = ? AND purpose = ?", id, purpose); err != nil {
+		return fmt.Errorf("remove %s: %w", purpose, err)
+	}
+	return saveMediaTx(ctx, tx, id, purpose, upload, now)
+}
+
+func saveMediaTx(ctx context.Context, tx *sql.Tx, id int64, purpose string, upload *media.Upload, now time.Time) error {
+	if upload == nil {
+		return nil
+	}
+	mediaID, err := media.SaveInTx(ctx, tx, *upload, now)
+	if err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, "INSERT INTO vocabulary_media (vocabulary_id, purpose, media_id) VALUES (?, ?, ?)", id, purpose, mediaID); err != nil {
+		return fmt.Errorf("save %s: %w", purpose, err)
+	}
+	return nil
+}
+
+func rejectDuplicate(ctx context.Context, tx *sql.Tx, normalizedExpression string, excludeID int64) error {
+	var existingID int64
+	err := tx.QueryRowContext(ctx, `
+		SELECT id FROM vocabulary
+		WHERE normalized_expression = ? AND id <> ?
+		ORDER BY is_duplicate, id LIMIT 1`, normalizedExpression, excludeID).Scan(&existingID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("check duplicate expression: %w", err)
+	}
+	return duplicateError{id: existingID}
 }

@@ -340,12 +340,7 @@ func (h *Handler) attach(w http.ResponseWriter, r *http.Request) {
 		h.renderDetailError(w, r, id, form, err)
 		return
 	}
-	example := minedExampleDetails{
-		Sentence:      form.exampleSentence,
-		Translation:   form.exampleTranslation,
-		TargetSurface: form.exampleTarget,
-	}
-	if err := h.store.attachWithExample(r.Context(), id, form.revision, vocabularyID, example, changes); err != nil {
+	if err := h.store.attachWithExample(r.Context(), id, form.revision, vocabularyID, form.example(), changes); err != nil {
 		h.renderDetailError(w, r, id, form, err)
 		return
 	}
@@ -378,16 +373,11 @@ func (h *Handler) attachCandidate(w http.ResponseWriter, r *http.Request) {
 		h.renderDetailError(w, r, id, form, err)
 		return
 	}
-	example := minedExampleDetails{
-		Sentence:      form.exampleSentence,
-		Translation:   form.exampleTranslation,
-		TargetSurface: form.exampleTarget,
-	}
 	input := vocabulary.CreateInput{
 		Pronunciation: form.pronunciation,
 		Meanings:      strings.Split(form.meanings, "\n"),
 	}
-	if _, err := h.store.attachCandidateWithExample(r.Context(), id, form.revision, candidate, input, example, changes); err != nil {
+	if _, err := h.store.attachCandidateWithExample(r.Context(), id, form.revision, candidate, input, form.example(), changes); err != nil {
 		h.renderDetailError(w, r, id, form, err)
 		return
 	}
@@ -501,7 +491,7 @@ func (h *Handler) renderDetailError(w http.ResponseWriter, r *http.Request, id i
 }
 
 func (h *Handler) notFound(w http.ResponseWriter) {
-	h.renderer.NotFound(w, internalweb.NotFoundPage{
+	h.renderer.NotFound(w, internalweb.MessagePage{
 		Title:       "Capture not found",
 		Heading:     "Capture not found",
 		Message:     "This capture may have been deleted, or the link may be out of date.",

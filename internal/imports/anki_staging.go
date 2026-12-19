@@ -32,46 +32,11 @@ func (s *Store) Upload(ctx context.Context, file multipart.File, filename string
 	if err != nil {
 		return 0, Preview{}, err
 	}
-	temporary, err := os.CreateTemp(s.stagingDir, "upload-*.apkg")
+	temporaryPath, err := s.stageArchive(ctx, file)
 	if err != nil {
-		return 0, Preview{}, fmt.Errorf("create staged Anki file: %w", err)
+		return 0, Preview{}, err
 	}
-	temporaryPath := temporary.Name()
 	defer os.Remove(temporaryPath)
-	written, err := contextio.Copy(ctx, temporary, io.LimitReader(file, MaxArchiveBytes+1))
-	if err != nil {
-		closeErr := temporary.Close()
-		if closeErr != nil {
-			closeErr = fmt.Errorf("close staged Anki file: %w", closeErr)
-		}
-		return 0, Preview{}, errors.Join(
-			fmt.Errorf("stage Anki file: %w", err),
-			closeErr,
-		)
-	}
-	if written > MaxArchiveBytes {
-		closeErr := temporary.Close()
-		if closeErr != nil {
-			closeErr = fmt.Errorf("close oversized Anki file: %w", closeErr)
-		}
-		return 0, Preview{}, errors.Join(
-			invalidPackage(fmt.Sprintf("Anki package exceeds the %d byte limit", MaxArchiveBytes), nil),
-			closeErr,
-		)
-	}
-	if err := temporary.Sync(); err != nil {
-		closeErr := temporary.Close()
-		if closeErr != nil {
-			closeErr = fmt.Errorf("close unsynced Anki file: %w", closeErr)
-		}
-		return 0, Preview{}, errors.Join(
-			fmt.Errorf("sync staged Anki file: %w", err),
-			closeErr,
-		)
-	}
-	if err := temporary.Close(); err != nil {
-		return 0, Preview{}, fmt.Errorf("close staged Anki file: %w", err)
-	}
 	preview, err := Inspect(ctx, temporaryPath)
 	if err != nil {
 		return 0, Preview{}, err
@@ -107,6 +72,29 @@ func (s *Store) Upload(ctx context.Context, file multipart.File, filename string
 		)
 	}
 	return runID, preview, nil
+}
+
+func (s *Store) stageArchive(ctx context.Context, file io.Reader) (string, error) {
+	temporary, err := os.CreateTemp(s.stagingDir, "upload-*.apkg")
+	if err != nil {
+		return "", fmt.Errorf("create staged Anki file: %w", err)
+	}
+	written, err := contextio.Copy(ctx, temporary, io.LimitReader(file, MaxArchiveBytes+1))
+	if err != nil {
+		err = fmt.Errorf("stage Anki file: %w", err)
+	} else if written > MaxArchiveBytes {
+		err = invalidPackage(fmt.Sprintf("Anki package exceeds the %d byte limit", MaxArchiveBytes), nil)
+	} else if err = temporary.Sync(); err != nil {
+		err = fmt.Errorf("sync staged Anki file: %w", err)
+	}
+	if closeErr := temporary.Close(); closeErr != nil {
+		err = errors.Join(err, fmt.Errorf("close staged Anki file: %w", closeErr))
+	}
+	if err != nil {
+		os.Remove(temporary.Name())
+		return "", err
+	}
+	return temporary.Name(), nil
 }
 
 func cleanImportFilename(filename string) (string, error) {

@@ -10,7 +10,6 @@ import (
 
 	"github.com/tomasmik/goi/internal/examples"
 	"github.com/tomasmik/goi/internal/kana"
-	"github.com/tomasmik/goi/internal/media"
 	"github.com/tomasmik/goi/internal/textnorm"
 )
 
@@ -31,23 +30,15 @@ func (s *Store) Create(ctx context.Context, input CreateInput) (int64, error) {
 }
 
 func (s *Store) CreateInTx(ctx context.Context, tx *sql.Tx, input CreateInput) (int64, error) {
-	validated, err := validateInputMode(input, input.AllowSparse)
+	validated, err := validateInput(input, input.AllowSparse)
 	if err != nil {
 		return 0, err
 	}
 	now := time.Now().UTC()
 	normalizedExpression := textnorm.Normalize(validated.expression)
 	if !input.AllowDuplicate {
-		var existingID int64
-		err := tx.QueryRowContext(ctx, `
-			SELECT id FROM vocabulary
-			WHERE normalized_expression = ?
-			ORDER BY is_duplicate, id LIMIT 1`, normalizedExpression).Scan(&existingID)
-		if err == nil {
-			return 0, duplicateError{id: existingID}
-		}
-		if !errors.Is(err, sql.ErrNoRows) {
-			return 0, fmt.Errorf("check existing vocabulary: %w", err)
+		if err := rejectDuplicate(ctx, tx, normalizedExpression, 0); err != nil {
+			return 0, err
 		}
 	}
 	example := examples.Input{
@@ -82,14 +73,10 @@ func (s *Store) CreateInTx(ctx context.Context, tx *sql.Tx, input CreateInput) (
 		return 0, fmt.Errorf("check inserted vocabulary: %w", err)
 	}
 	if affected == 0 {
-		var existingID int64
-		if err := tx.QueryRowContext(ctx, `
-			SELECT id FROM vocabulary
-			WHERE normalized_expression = ?
-			ORDER BY is_duplicate, id LIMIT 1`, normalizedExpression).Scan(&existingID); err != nil {
-			return 0, fmt.Errorf("load conflicting vocabulary: %w", err)
+		if err := rejectDuplicate(ctx, tx, normalizedExpression, 0); err != nil {
+			return 0, err
 		}
-		return 0, duplicateError{id: existingID}
+		return 0, errors.New("insert vocabulary: conflicting row not found")
 	}
 	id, err := result.LastInsertId()
 	if err != nil {
@@ -105,34 +92,24 @@ func (s *Store) CreateInTx(ctx context.Context, tx *sql.Tx, input CreateInput) (
 		}
 	}
 
-	for _, upload := range []*media.Upload{validated.audio, validated.picture} {
-		if upload == nil {
-			continue
-		}
-		mediaID, err := media.SaveInTx(ctx, tx, *upload, now)
-		if err != nil {
-			return 0, err
-		}
-		purpose := "pronunciation"
-		if upload.Kind == media.KindImage {
-			purpose = "picture"
-		}
-		if _, err := tx.ExecContext(ctx, `
-			INSERT INTO vocabulary_media (vocabulary_id, purpose, media_id)
-			VALUES (?, ?, ?)`, id, purpose, mediaID); err != nil {
-			return 0, fmt.Errorf("associate media: %w", err)
-		}
+	if err := saveMediaTx(ctx, tx, id, "pronunciation", validated.audio, now); err != nil {
+		return 0, err
 	}
-
+	if err := saveMediaTx(ctx, tx, id, "picture", validated.picture, now); err != nil {
+		return 0, err
+	}
 	return id, nil
 }
 
 func (s *Store) MarkKnownElsewhereInTx(ctx context.Context, tx *sql.Tx, id int64) error {
-	now := time.Now().UTC().Unix()
+	return markKnownElsewhereTx(ctx, tx, id, "unlearned", time.Now().UTC().Unix())
+}
+
+func markKnownElsewhereTx(ctx context.Context, tx *sql.Tx, id int64, status string, now int64) error {
 	result, err := tx.ExecContext(ctx, `
 		UPDATE vocabulary
 		SET known_elsewhere_at = ?, updated_at = ?, content_revision = content_revision + 1
-		WHERE id = ? AND status = 'unlearned' AND known_elsewhere_at IS NULL`, now, now, id)
+		WHERE id = ? AND status = ? AND known_elsewhere_at IS NULL`, now, now, id, status)
 	if err != nil {
 		return fmt.Errorf("mark vocabulary %d as known elsewhere: %w", id, err)
 	}

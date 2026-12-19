@@ -65,28 +65,11 @@ func (s *Store) AttachMedia(ctx context.Context, id, expectedRevision int64, cap
 	}
 
 	now := time.Now().UTC()
-	attachments := []struct {
-		purpose string
-		upload  *media.Upload
-	}{
-		{purpose: "sentence_audio", upload: input.SentenceAudio},
-		{purpose: "video_frame", upload: input.VideoFrame},
+	if err := setFirstMediaTx(ctx, tx, id, "sentence_audio", input.SentenceAudio, now); err != nil {
+		return err
 	}
-	for _, attachment := range attachments {
-		if attachment.upload == nil {
-			continue
-		}
-		mediaID, err := media.SaveInTx(ctx, tx, *attachment.upload, now)
-		if err != nil {
-			return err
-		}
-		if _, err := tx.ExecContext(ctx, `
-			INSERT INTO mining_capture_media (capture_id, purpose, position, media_id)
-			VALUES (?, ?, 0, ?)
-			ON CONFLICT (capture_id, purpose, position) DO UPDATE SET media_id = excluded.media_id`,
-			id, attachment.purpose, mediaID); err != nil {
-			return fmt.Errorf("associate mining %s: %w", attachment.purpose, err)
-		}
+	if err := setFirstMediaTx(ctx, tx, id, "video_frame", input.VideoFrame, now); err != nil {
+		return err
 	}
 	if err := media.CollectUnusedInTx(ctx, tx); err != nil {
 		return err
@@ -104,29 +87,9 @@ func (s *Store) AddMedia(ctx context.Context, id, expectedRevision int64, audio 
 	if len(audio) == 0 && frame == nil && pronunciation == nil {
 		return validationError("choose at least one audio or image file")
 	}
-
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return fmt.Errorf("begin mining media upload: %w", err)
-	}
-	defer tx.Rollback()
-	state, err := loadTransitionState(ctx, tx, id)
-	if err != nil {
-		return err
-	}
-	if err := requirePendingRevision(state, expectedRevision); err != nil {
-		return err
-	}
-	if err := addMediaInTx(ctx, tx, id, state, audio, frame, pronunciation); err != nil {
-		return err
-	}
-	if err := media.CollectUnusedInTx(ctx, tx); err != nil {
-		return err
-	}
-	if err := tx.Commit(); err != nil {
-		return fmt.Errorf("commit mining media upload: %w", err)
-	}
-	return nil
+	return s.changePendingMedia(ctx, id, expectedRevision, func(tx *sql.Tx, state transitionState) error {
+		return addMediaInTx(ctx, tx, id, state, audio, frame, pronunciation)
+	})
 }
 
 func (s *Store) SetPronunciationAudio(ctx context.Context, id, expectedRevision int64, upload media.Upload) error {
@@ -137,9 +100,15 @@ func (s *Store) RemoveMedia(ctx context.Context, id, expectedRevision, mediaID i
 	if id <= 0 || expectedRevision <= 0 || mediaID <= 0 {
 		return validationError("capture media is invalid")
 	}
+	return s.changePendingMedia(ctx, id, expectedRevision, func(tx *sql.Tx, _ transitionState) error {
+		return removeMediaInTx(ctx, tx, id, mediaID)
+	})
+}
+
+func (s *Store) changePendingMedia(ctx context.Context, id, expectedRevision int64, change func(*sql.Tx, transitionState) error) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
-		return fmt.Errorf("begin mining media removal: %w", err)
+		return fmt.Errorf("begin mining media change: %w", err)
 	}
 	defer tx.Rollback()
 	state, err := loadTransitionState(ctx, tx, id)
@@ -149,14 +118,14 @@ func (s *Store) RemoveMedia(ctx context.Context, id, expectedRevision, mediaID i
 	if err := requirePendingRevision(state, expectedRevision); err != nil {
 		return err
 	}
-	if err := removeMediaInTx(ctx, tx, id, mediaID); err != nil {
+	if err := change(tx, state); err != nil {
 		return err
 	}
 	if err := media.CollectUnusedInTx(ctx, tx); err != nil {
 		return err
 	}
 	if err := tx.Commit(); err != nil {
-		return fmt.Errorf("commit mining media removal: %w", err)
+		return fmt.Errorf("commit mining media change: %w", err)
 	}
 	return nil
 }
@@ -230,29 +199,25 @@ func addMediaInTx(ctx context.Context, tx *sql.Tx, id int64, state transitionSta
 			nextPosition++
 		}
 	}
-	if frame != nil {
-		mediaID, err := media.SaveInTx(ctx, tx, *frame, now)
-		if err != nil {
-			return err
-		}
-		if _, err := tx.ExecContext(ctx, `
-			INSERT INTO mining_capture_media (capture_id, purpose, position, media_id)
-			VALUES (?, 'video_frame', 0, ?)
-			ON CONFLICT (capture_id, purpose, position) DO UPDATE SET media_id = excluded.media_id`, id, mediaID); err != nil {
-			return fmt.Errorf("associate video frame: %w", err)
-		}
+	if err := setFirstMediaTx(ctx, tx, id, "video_frame", frame, now); err != nil {
+		return err
 	}
-	if pronunciation != nil {
-		mediaID, err := media.SaveInTx(ctx, tx, *pronunciation, now)
-		if err != nil {
-			return err
-		}
-		if _, err := tx.ExecContext(ctx, `
-			INSERT INTO mining_capture_media (capture_id, purpose, position, media_id)
-			VALUES (?, 'pronunciation', 0, ?)
-			ON CONFLICT (capture_id, purpose, position) DO UPDATE SET media_id = excluded.media_id`, id, mediaID); err != nil {
-			return fmt.Errorf("associate pronunciation audio: %w", err)
-		}
+	return setFirstMediaTx(ctx, tx, id, "pronunciation", pronunciation, now)
+}
+
+func setFirstMediaTx(ctx context.Context, tx *sql.Tx, id int64, purpose string, upload *media.Upload, now time.Time) error {
+	if upload == nil {
+		return nil
+	}
+	mediaID, err := media.SaveInTx(ctx, tx, *upload, now)
+	if err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `
+		INSERT INTO mining_capture_media (capture_id, purpose, position, media_id)
+		VALUES (?, ?, 0, ?)
+		ON CONFLICT (capture_id, purpose, position) DO UPDATE SET media_id = excluded.media_id`, id, purpose, mediaID); err != nil {
+		return fmt.Errorf("associate mining %s: %w", purpose, err)
 	}
 	return nil
 }
@@ -264,8 +229,5 @@ func removeMediaInTx(ctx context.Context, tx *sql.Tx, id, mediaID int64) error {
 	if err != nil {
 		return fmt.Errorf("remove mining media: %w", err)
 	}
-	if err := requireOneRow(result, "remove mining media"); err != nil {
-		return err
-	}
-	return nil
+	return requireOneRow(result, "remove mining media")
 }

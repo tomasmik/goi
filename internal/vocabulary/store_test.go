@@ -198,7 +198,7 @@ func TestListTreatsSearchMetacharactersLiterally(t *testing.T) {
 		}
 	}
 
-	items, err := store.ListPageSorted(ctx, "%", ListFilterAll, ListSortUpdated, maximumListPageSize, 0)
+	items, err := store.ListPage(ctx, "%", ListFilterAll, ListSortUpdated, maximumListPageSize, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -206,7 +206,7 @@ func TestListTreatsSearchMetacharactersLiterally(t *testing.T) {
 		t.Fatalf("percent search = %+v, want 割引%%", items)
 	}
 
-	items, err = store.ListPageSorted(ctx, "_", ListFilterAll, ListSortUpdated, maximumListPageSize, 0)
+	items, err = store.ListPage(ctx, "_", ListFilterAll, ListSortUpdated, maximumListPageSize, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -239,25 +239,25 @@ func TestListPageBoundsAndCountsSearchResults(t *testing.T) {
 	}
 
 	store := NewStore(db)
-	count, err := store.ListCountFiltered(ctx, "match", ListFilterAll)
+	count, err := store.Count(ctx, "match", ListFilterAll)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if count != 101 {
 		t.Fatalf("matching count = %d, want 101", count)
 	}
-	first, err := store.ListPageSorted(ctx, "match", ListFilterAll, ListSortUpdated, maximumListPageSize, 0)
+	first, err := store.ListPage(ctx, "match", ListFilterAll, ListSortUpdated, maximumListPageSize, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
-	second, err := store.ListPageSorted(ctx, "match", ListFilterAll, ListSortUpdated, maximumListPageSize, maximumListPageSize)
+	second, err := store.ListPage(ctx, "match", ListFilterAll, ListSortUpdated, maximumListPageSize, maximumListPageSize)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(first) != maximumListPageSize || len(second) != 1 || second[0].Expression != "match-000" {
 		t.Fatalf("pages = %d and %+v, want 100 items then match-000", len(first), second)
 	}
-	if _, err := store.ListPageSorted(ctx, "", ListFilterAll, ListSortUpdated, maximumListPageSize+1, 0); err == nil {
+	if _, err := store.ListPage(ctx, "", ListFilterAll, ListSortUpdated, maximumListPageSize+1, 0); err == nil {
 		t.Fatal("oversized vocabulary page was accepted")
 	}
 }
@@ -294,7 +294,7 @@ func TestListPageFiltersVocabularyStatus(t *testing.T) {
 		{filter: ListFilterSuspended, want: "suspended"},
 		{filter: ListFilterArchived, want: "archived"},
 	} {
-		items, err := store.ListPageSorted(ctx, "", test.filter, ListSortUpdated, maximumListPageSize, 0)
+		items, err := store.ListPage(ctx, "", test.filter, ListSortUpdated, maximumListPageSize, 0)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -331,7 +331,7 @@ func TestListPageSortsVocabulary(t *testing.T) {
 		{sort: ListSortExpression, want: "あ"},
 	}
 	for _, test := range tests {
-		items, err := store.ListPageSorted(ctx, "", ListFilterAll, test.sort, maximumListPageSize, 0)
+		items, err := store.ListPage(ctx, "", ListFilterAll, test.sort, maximumListPageSize, 0)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -632,7 +632,7 @@ func TestUpdateAllowsSparseFieldsOnlyForKnownElsewhereVocabulary(t *testing.T) {
 	if _, err := store.AddKnown(ctx, "既知語"); err != nil {
 		t.Fatal(err)
 	}
-	knownItems, err := store.ListPageSorted(ctx, "既知語", ListFilterAll, ListSortUpdated, maximumListPageSize, 0)
+	knownItems, err := store.ListPage(ctx, "既知語", ListFilterAll, ListSortUpdated, maximumListPageSize, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -667,7 +667,7 @@ func TestSparseKnownVocabularyMustBeCompletedBeforeLessons(t *testing.T) {
 	if _, err := store.AddKnown(ctx, "既知語"); err != nil {
 		t.Fatal(err)
 	}
-	items, err := store.ListPageSorted(ctx, "既知語", ListFilterAll, ListSortUpdated, maximumListPageSize, 0)
+	items, err := store.ListPage(ctx, "既知語", ListFilterAll, ListSortUpdated, maximumListPageSize, 0)
 	if err != nil {
 		t.Fatal(err)
 	}

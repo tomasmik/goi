@@ -3,6 +3,7 @@ package captureapi
 import (
 	"errors"
 	"net/http"
+	"slices"
 	"strings"
 	"unicode/utf8"
 
@@ -44,10 +45,6 @@ func (h *Handler) lookupDictionary(w http.ResponseWriter, r *http.Request) {
 	query := strings.TrimSpace(r.URL.Query().Get("expression"))
 	if query == "" || !utf8.ValidString(query) || utf8.RuneCountInString(query) > dictionaryQueryRuneLimit {
 		writeAPIError(w, http.StatusUnprocessableEntity, "invalid_expression", "expression must contain 1 to 200 characters")
-		return
-	}
-	if h.dictionary == nil {
-		writeAPIError(w, http.StatusServiceUnavailable, "dictionary_unavailable", "dictionary is unavailable")
 		return
 	}
 	match, err := h.dictionary.Lookup(r.Context(), query, "")
@@ -94,43 +91,24 @@ func dictionaryResult(query string, match jmdict.Match) dictionaryResponse {
 }
 
 func dictionarySenses(senses []jmdict.Sense) ([]string, []dictionarySense) {
-	seen := make(map[string]struct{})
-	meanings := make([]string, 0, dictionaryMeaningLimit)
-	details := make([]dictionarySense, 0, len(senses))
-	detailCount := 0
+	var meanings []string
+	var details []dictionarySense
+	count := 0
 	for _, sense := range senses {
-		senseMeanings := make([]string, 0, len(sense.Glosses))
-		senseSeen := make(map[string]struct{})
+		var senseMeanings []string
 		for _, gloss := range sense.Glosses {
-			if gloss.Language != "" && gloss.Language != "eng" {
-				continue
-			}
 			meaning := strings.TrimSpace(gloss.Text)
-			if meaning == "" {
+			if count == dictionaryMeaningLimit || meaning == "" || (gloss.Language != "" && gloss.Language != "eng") || slices.Contains(senseMeanings, meaning) {
 				continue
 			}
-			if _, exists := senseSeen[meaning]; exists {
-				continue
-			}
-			senseSeen[meaning] = struct{}{}
+			count++
 			senseMeanings = append(senseMeanings, meaning)
-			detailCount++
-			if _, exists := seen[meaning]; !exists {
-				seen[meaning] = struct{}{}
+			if !slices.Contains(meanings, meaning) {
 				meanings = append(meanings, meaning)
-			}
-			if detailCount == dictionaryMeaningLimit {
-				break
 			}
 		}
 		if len(senseMeanings) > 0 {
-			details = append(details, dictionarySense{
-				PartsOfSpeech: append([]string{}, sense.PartsOfSpeech...),
-				Meanings:      senseMeanings,
-			})
-		}
-		if detailCount == dictionaryMeaningLimit {
-			break
+			details = append(details, dictionarySense{PartsOfSpeech: append([]string{}, sense.PartsOfSpeech...), Meanings: senseMeanings})
 		}
 	}
 	return meanings, details

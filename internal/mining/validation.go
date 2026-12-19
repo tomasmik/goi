@@ -153,6 +153,14 @@ func validSourceKind(value SourceKind) bool {
 	}
 }
 
+func RequestHash(input CreateInput) (string, error) {
+	validated, err := validateCreate(input)
+	if err != nil {
+		return "", err
+	}
+	return requestHash(validated), nil
+}
+
 func requestHash(input validatedCapture) string {
 	hash := sha256.New()
 	fields := []string{

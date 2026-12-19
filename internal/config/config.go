@@ -10,6 +10,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/tomasmik/goi/internal/securefile"
 )
 
 type Config struct {
@@ -209,13 +211,13 @@ func publicOrigin(value string) (string, bool, error) {
 }
 
 func validateStoragePaths(dataDir, databasePath, backupDir string) error {
-	databaseResolved, err := resolveStoragePath(databasePath)
+	databaseResolved, err := securefile.ResolvePath(databasePath)
 	if err != nil {
 		return fmt.Errorf("resolve database path: %w", err)
 	}
 	for _, name := range []string{"jmdict.sqlite", "jiten.sqlite", "jiten.sqlite-wal", "jiten.sqlite-shm", "jiten.sqlite-journal"} {
 		cachePath := filepath.Join(dataDir, name)
-		cacheResolved, err := resolveStoragePath(cachePath)
+		cacheResolved, err := securefile.ResolvePath(cachePath)
 		if err != nil {
 			return fmt.Errorf("resolve cache path %q: %w", name, err)
 		}
@@ -229,15 +231,15 @@ func validateStoragePaths(dataDir, databasePath, backupDir string) error {
 		}
 	}
 
-	dataResolved, err := resolveStoragePath(dataDir)
+	dataResolved, err := securefile.ResolvePath(dataDir)
 	if err != nil {
 		return fmt.Errorf("resolve data directory: %w", err)
 	}
-	backupsResolved, err := resolveStoragePath(backupDir)
+	backupsResolved, err := securefile.ResolvePath(backupDir)
 	if err != nil {
 		return fmt.Errorf("resolve backup directory: %w", err)
 	}
-	if pathInside(backupsResolved, databaseResolved) {
+	if securefile.Contains(backupsResolved, databaseResolved) {
 		return errors.New("database path must be outside the managed backup directory")
 	}
 	for _, name := range []string{
@@ -252,7 +254,7 @@ func validateStoragePaths(dataDir, databasePath, backupDir string) error {
 		"installation-id",
 		"wanikani-token",
 	} {
-		reservedResolved, err := resolveStoragePath(filepath.Join(dataDir, name))
+		reservedResolved, err := securefile.ResolvePath(filepath.Join(dataDir, name))
 		if err != nil {
 			return fmt.Errorf("resolve reserved data path %q: %w", name, err)
 		}
@@ -267,46 +269,14 @@ func validateStoragePaths(dataDir, databasePath, backupDir string) error {
 		}
 	}
 
-	importsResolved, err := resolveStoragePath(filepath.Join(dataDir, "imports"))
+	importsResolved, err := securefile.ResolvePath(filepath.Join(dataDir, "imports"))
 	if err != nil {
 		return fmt.Errorf("resolve Anki staging path: %w", err)
 	}
-	if pathInside(importsResolved, databaseResolved) {
+	if securefile.Contains(importsResolved, databaseResolved) {
 		return errors.New("database path must be outside the Anki staging directory")
 	}
 	return nil
-}
-
-func pathInside(directory, path string) bool {
-	relative, err := filepath.Rel(directory, path)
-	return err == nil && (relative == "." || (relative != ".." && !strings.HasPrefix(relative, ".."+string(filepath.Separator))))
-}
-
-func resolveStoragePath(path string) (string, error) {
-	absolutePath, err := filepath.Abs(path)
-	if err != nil {
-		return "", err
-	}
-	missingParts := make([]string, 0)
-	currentPath := absolutePath
-	for {
-		resolvedPath, err := filepath.EvalSymlinks(currentPath)
-		if err == nil {
-			for index := len(missingParts) - 1; index >= 0; index-- {
-				resolvedPath = filepath.Join(resolvedPath, missingParts[index])
-			}
-			return filepath.Clean(resolvedPath), nil
-		}
-		if !errors.Is(err, os.ErrNotExist) {
-			return "", err
-		}
-		parent := filepath.Dir(currentPath)
-		if parent == currentPath {
-			return filepath.Clean(absolutePath), nil
-		}
-		missingParts = append(missingParts, filepath.Base(currentPath))
-		currentPath = parent
-	}
 }
 
 func envOr(name, fallback string) string {

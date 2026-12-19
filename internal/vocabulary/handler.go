@@ -234,7 +234,7 @@ func (h *Handler) detail(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) notFound(w http.ResponseWriter) {
-	h.renderer.NotFound(w, internalweb.NotFoundPage{
+	h.renderer.NotFound(w, internalweb.MessagePage{
 		Title:       "Word not found",
 		Heading:     "Word not found",
 		Message:     "This word may have been removed, or the link may be out of date.",

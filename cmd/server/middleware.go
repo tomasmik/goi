@@ -116,7 +116,7 @@ func csrfFailureHandler(logger *slog.Logger, renderer *internalweb.Renderer) htt
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		logger.WarnContext(r.Context(), "csrf validation failed", "reason", nosurf.Reason(r), "request_id", middleware.GetReqID(r.Context()))
 		returnURL, returnLabel := csrfRecoveryTarget(r)
-		renderer.RenderStatus(w, http.StatusBadRequest, "not-found.html", internalweb.NotFoundPage{
+		renderer.Message(w, http.StatusBadRequest, internalweb.MessagePage{
 			Title:       "Request rejected",
 			Heading:     "Request rejected",
 			Message:     "Reload the previous page and try again.",

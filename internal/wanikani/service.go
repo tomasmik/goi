@@ -141,7 +141,10 @@ func (s *Service) Sync(ctx context.Context) (returnErr error) {
 			returnErr = errors.Join(returnErr, err)
 		}
 	}()
+	return s.sync(ctx, startedAt)
+}
 
+func (s *Service) sync(ctx context.Context, startedAt time.Time) error {
 	token, connected, err := s.credentials.Load()
 	if err != nil {
 		return err
@@ -175,19 +178,7 @@ func (s *Service) Sync(ctx context.Context) (returnErr error) {
 	if err != nil {
 		return err
 	}
-	assignmentTypes := make(map[int64]string, len(assignments))
-	ids := make([]int64, 0, len(assignments))
-	for _, assignment := range assignments {
-		if !assignment.Started || assignment.Hidden ||
-			(assignment.SubjectType != "vocabulary" && assignment.SubjectType != "kana_vocabulary") {
-			continue
-		}
-		if _, exists := assignmentTypes[assignment.SubjectID]; exists {
-			continue
-		}
-		assignmentTypes[assignment.SubjectID] = assignment.SubjectType
-		ids = append(ids, assignment.SubjectID)
-	}
+	assignmentTypes, ids := startedVocabulary(assignments)
 	unseen, err := s.store.UnseenSubjectIDs(ctx, ids)
 	if err != nil {
 		return err
@@ -214,10 +205,24 @@ func (s *Service) Sync(ctx context.Context) (returnErr error) {
 			return fmt.Errorf("import WaniKani vocabulary: %w", err)
 		}
 	}
-	if err := s.store.CompleteSync(ctx, user, startedAt, s.now().UTC(), mappings); err != nil {
-		return err
+	return s.store.CompleteSync(ctx, user, startedAt, s.now().UTC(), mappings)
+}
+
+func startedVocabulary(assignments []Assignment) (map[int64]string, []int64) {
+	types := make(map[int64]string, len(assignments))
+	var ids []int64
+	for _, assignment := range assignments {
+		if !assignment.Started || assignment.Hidden ||
+			(assignment.SubjectType != "vocabulary" && assignment.SubjectType != "kana_vocabulary") {
+			continue
+		}
+		if _, exists := types[assignment.SubjectID]; exists {
+			continue
+		}
+		types[assignment.SubjectID] = assignment.SubjectType
+		ids = append(ids, assignment.SubjectID)
 	}
-	return nil
+	return types, ids
 }
 
 func (s *Service) Run(ctx context.Context) {

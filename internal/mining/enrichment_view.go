@@ -1,7 +1,9 @@
 package mining
 
 import (
+	"cmp"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/tomasmik/goi/internal/dictionary/jmdict"
@@ -59,84 +61,88 @@ func newEnrichmentView(enrichment Enrichment, capture Capture, form detailForm) 
 	case EnrichmentNoMatch:
 		view.Heading = "No match found"
 		view.Message = "Edit the word or enter the reading and meaning below."
-	case EnrichmentFailed:
-		view.Heading = "Dictionary unavailable"
-		view.Message = "Enter the reading and meaning below."
 	default:
 		view.State = EnrichmentFailed
 		view.Heading = "Dictionary unavailable"
 		view.Message = "Enter the reading and meaning below."
 	}
-	selectedCandidateID := ""
+	var selectedID string
+	selectedID, view.StaleCandidate = selectedCandidateID(enrichment.Candidates, capture, form)
 	for _, candidate := range enrichment.Candidates {
-		if capture.SuggestedEntrySequence != nil && candidate.EntrySequence == *capture.SuggestedEntrySequence {
-			selectedCandidateID = candidateID(candidate)
-			break
-		}
+		view.Candidates = append(view.Candidates, newCandidateView(candidate, capture, form, selectedID))
 	}
-	if selectedCandidateID == "" && len(enrichment.Candidates) > 0 {
-		selectedCandidateID = candidateID(enrichment.Candidates[0])
+	return view
+}
+
+// selectedCandidateID prefers the candidate the user submitted, then the one
+// the extension suggested, then the first. stale reports a submitted
+// candidate that is no longer offered.
+func selectedCandidateID(candidates []jmdict.Candidate, capture Capture, form detailForm) (id string, stale bool) {
+	if len(candidates) == 0 {
+		return "", form.submitted && form.candidateID != ""
 	}
 	if form.submitted && form.candidateID != "" {
-		view.StaleCandidate = true
-		for _, candidate := range enrichment.Candidates {
-			if candidateID(candidate) == form.candidateID {
-				selectedCandidateID = form.candidateID
-				view.StaleCandidate = false
-				break
+		if slices.ContainsFunc(candidates, func(candidate jmdict.Candidate) bool { return candidateID(candidate) == form.candidateID }) {
+			return form.candidateID, false
+		}
+		stale = true
+	}
+	if capture.SuggestedEntrySequence != nil {
+		for _, candidate := range candidates {
+			if candidate.EntrySequence == *capture.SuggestedEntrySequence {
+				return candidateID(candidate), stale
 			}
 		}
 	}
-	for _, candidate := range enrichment.Candidates {
-		id := candidateID(candidate)
-		meanings := candidateMeanings(candidate)
-		candidateView := CandidateView{
-			ID:              id,
-			Revision:        capture.Revision,
-			Written:         candidate.Written,
-			Pronunciation:   candidate.Reading,
-			Meanings:        strings.Join(meanings, "\n"),
-			MeaningList:     meanings,
-			MeaningSummary:  summarizeMeanings(meanings),
-			PartsOfSpeech:   strings.Join(candidatePartsOfSpeech(candidate), " · "),
-			ExampleSentence: capture.ContextText,
-			ExampleTarget:   capture.RawText,
-			UsuallyKana:     usuallyKana(candidate),
-			Selected:        id == selectedCandidateID,
+	return candidateID(candidates[0]), stale
+}
+
+func newCandidateView(candidate jmdict.Candidate, capture Capture, form detailForm, selectedID string) CandidateView {
+	id := candidateID(candidate)
+	meanings := candidateMeanings(candidate)
+	view := CandidateView{
+		ID:              id,
+		Revision:        capture.Revision,
+		Written:         cmp.Or(candidate.Written, capture.Expression),
+		Pronunciation:   candidate.Reading,
+		Meanings:        strings.Join(meanings, "\n"),
+		MeaningList:     meanings,
+		MeaningSummary:  summarizeMeanings(meanings),
+		PartsOfSpeech:   strings.Join(candidatePartsOfSpeech(candidate), " · "),
+		ExampleSentence: capture.ContextText,
+		ExampleTarget:   capture.RawText,
+		UsuallyKana:     usuallyKana(candidate),
+		Selected:        id == selectedID,
+	}
+	view.GlobalRank, view.GlobalRankLabel = frequencyBadge("Global", candidate.GlobalRank)
+	view.NovelRank, view.NovelRankLabel = frequencyBadge("Novel", candidate.NovelRank)
+	if strings.TrimSpace(view.ExampleTarget) == "" {
+		view.ExampleTarget = capture.Expression
+	}
+	submitted := form.submitted && form.candidateID == id
+	writeAs := ""
+	if submitted {
+		writeAs = form.writeAs
+	}
+	if offersKana(candidate) {
+		useKana := candidateExpression(candidate, writeAs) == candidate.Reading
+		view.WriteAs = []WriteAsOption{
+			{Value: writeAsWritten, Expression: candidate.Written, Checked: !useKana},
+			{Value: writeAsKana, Expression: candidate.Reading, Checked: useKana},
 		}
-		candidateView.GlobalRank, candidateView.GlobalRankLabel = frequencyBadge("Global", candidate.GlobalRank)
-		candidateView.NovelRank, candidateView.NovelRankLabel = frequencyBadge("Novel", candidate.NovelRank)
-		if strings.TrimSpace(candidateView.ExampleTarget) == "" {
-			candidateView.ExampleTarget = capture.Expression
-		}
-		if candidateView.Written == "" {
-			candidateView.Written = capture.Expression
-		}
-		writeAs := ""
-		if form.submitted && form.candidateID == id {
-			writeAs = form.writeAs
-		}
-		if offersKana(candidate) {
-			useKana := candidateExpression(candidate, writeAs) == candidate.Reading
-			candidateView.WriteAs = []WriteAsOption{
-				{Value: writeAsWritten, Expression: candidate.Written, Checked: !useKana},
-				{Value: writeAsKana, Expression: candidate.Reading, Checked: useKana},
-			}
-		} else {
-			candidateView.WriteAs = []WriteAsOption{{Expression: candidateView.Written, Checked: true}}
-		}
-		if form.submitted && form.candidateID == id {
-			candidateView.Revision = form.revision
-			candidateView.Pronunciation = form.pronunciation
-			candidateView.Meanings = form.meanings
-			candidateView.MeaningList = splitMeanings(form.meanings)
-			candidateView.MeaningSummary = summarizeMeanings(candidateView.MeaningList)
-			candidateView.Notes = form.notes
-			candidateView.ExampleSentence = form.exampleSentence
-			candidateView.ExampleTranslation = form.exampleTranslation
-			candidateView.ExampleTarget = form.exampleTarget
-		}
-		view.Candidates = append(view.Candidates, candidateView)
+	} else {
+		view.WriteAs = []WriteAsOption{{Expression: view.Written, Checked: true}}
+	}
+	if submitted {
+		view.Revision = form.revision
+		view.Pronunciation = form.pronunciation
+		view.Meanings = form.meanings
+		view.MeaningList = splitMeanings(form.meanings)
+		view.MeaningSummary = summarizeMeanings(view.MeaningList)
+		view.Notes = form.notes
+		view.ExampleSentence = form.exampleSentence
+		view.ExampleTranslation = form.exampleTranslation
+		view.ExampleTarget = form.exampleTarget
 	}
 	return view
 }
@@ -188,13 +194,8 @@ func candidatePartsOfSpeech(candidate jmdict.Candidate) []string {
 
 func appendUnique(values []string, value string) []string {
 	value = strings.TrimSpace(value)
-	if value == "" {
+	if value == "" || slices.Contains(values, value) {
 		return values
-	}
-	for _, existing := range values {
-		if existing == value {
-			return values
-		}
 	}
 	return append(values, value)
 }

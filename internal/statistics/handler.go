@@ -55,7 +55,7 @@ func (h *Handler) hideMistake(w http.ResponseWriter, r *http.Request) {
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, 64<<10)
 	if err := r.ParseForm(); err != nil {
-		h.renderer.RenderStatus(w, http.StatusBadRequest, "not-found.html", internalweb.NotFoundPage{
+		h.renderer.Message(w, http.StatusBadRequest, internalweb.MessagePage{
 			Title:       "Could not hide mistake",
 			Heading:     "Could not hide mistake",
 			Message:     "The mistake action form is too large or invalid.",
@@ -75,7 +75,7 @@ func (h *Handler) hideMistake(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) notFound(w http.ResponseWriter) {
-	h.renderer.NotFound(w, internalweb.NotFoundPage{
+	h.renderer.NotFound(w, internalweb.MessagePage{
 		Title:       "Mistake not found",
 		Heading:     "Mistake not found",
 		Message:     "This mistake may no longer be available.",

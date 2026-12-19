@@ -183,40 +183,9 @@ func parseStructuredTextRows(value string) (structuredTextRows, error) {
 	if len(rows) == 0 {
 		return structuredTextRows{}, invalidMapping("paste at least one word")
 	}
-	allowed := map[string]bool{
-		"expression": true, "reading": true, "meaning": true, "notes": true,
-		"example": true, "translation": true, "source": true,
-	}
-	headers := make([]string, len(rows[0]))
-	for index, header := range rows[0] {
-		headers[index] = normalizedTextHeader(header)
-	}
-	hasHeader := slices.Contains(headers, "expression")
-	hasRecognizedHeader := false
-	for _, header := range headers {
-		hasRecognizedHeader = hasRecognizedHeader || allowed[header]
-	}
-	firstDataRow := 1
-	if hasHeader {
-		firstDataRow = 2
-	} else if hasRecognizedHeader {
-		return structuredTextRows{}, invalidMapping("the header row needs an expression column")
-	} else {
-		defaultHeaders := []string{"expression", "reading", "meaning", "notes", "example", "translation", "source"}
-		if len(headers) > len(defaultHeaders) {
-			return structuredTextRows{}, invalidMapping("headerless rows may contain at most seven columns")
-		}
-		headers = defaultHeaders[:len(headers)]
-	}
-	seenHeaders := make(map[string]bool, len(headers))
-	for _, header := range headers {
-		if header == "" || !allowed[header] {
-			return structuredTextRows{}, invalidMapping("unknown column in header; use expression, reading, meaning, notes, example, translation, or source")
-		}
-		if seenHeaders[header] {
-			return structuredTextRows{}, invalidMapping("the header row contains a duplicate column")
-		}
-		seenHeaders[header] = true
+	headers, hasHeader, err := structuredTextHeaders(rows[0])
+	if err != nil {
+		return structuredTextRows{}, err
 	}
 	dataRows := rows
 	if hasHeader {
@@ -241,7 +210,43 @@ func parseStructuredTextRows(value string) (structuredTextRows, error) {
 	if len(records) > 10_000 {
 		return structuredTextRows{}, invalidMapping("import at most 10,000 words at a time")
 	}
+	firstDataRow := 1
+	if hasHeader {
+		firstDataRow = 2
+	}
 	return structuredTextRows{records: records, firstDataRow: firstDataRow}, nil
+}
+
+var structuredTextColumns = []string{"expression", "reading", "meaning", "notes", "example", "translation", "source"}
+
+// structuredTextHeaders reads the first row as a header when it names an
+// expression column. Otherwise it is data in the default column order.
+func structuredTextHeaders(firstRow []string) (headers []string, hasHeader bool, err error) {
+	headers = make([]string, len(firstRow))
+	for index, header := range firstRow {
+		headers[index] = normalizedTextHeader(header)
+	}
+	hasHeader = slices.Contains(headers, "expression")
+	if !hasHeader {
+		if slices.ContainsFunc(headers, func(header string) bool { return slices.Contains(structuredTextColumns, header) }) {
+			return nil, false, invalidMapping("the header row needs an expression column")
+		}
+		if len(headers) > len(structuredTextColumns) {
+			return nil, false, invalidMapping("headerless rows may contain at most seven columns")
+		}
+		return structuredTextColumns[:len(headers)], false, nil
+	}
+	seen := make(map[string]bool, len(headers))
+	for _, header := range headers {
+		if !slices.Contains(structuredTextColumns, header) {
+			return nil, false, invalidMapping("unknown column in header; use expression, reading, meaning, notes, example, translation, or source")
+		}
+		if seen[header] {
+			return nil, false, invalidMapping("the header row contains a duplicate column")
+		}
+		seen[header] = true
+	}
+	return headers, true, nil
 }
 
 func recordIsEmpty(record map[string]string) bool {

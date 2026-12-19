@@ -1,6 +1,7 @@
 package sqlvalue
 
 import (
+	"context"
 	"database/sql"
 	"strconv"
 	"strings"
@@ -41,4 +42,33 @@ func IDList(value string) []int64 {
 		}
 	}
 	return ids
+}
+
+func Placeholders(count int) string {
+	return strings.TrimSuffix(strings.Repeat("?,", count), ",")
+}
+
+type queryer interface {
+	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
+}
+
+// QueryColumn returns the single column of every row the query returns.
+func QueryColumn[T any](ctx context.Context, db queryer, query string, args ...any) ([]T, error) {
+	rows, err := db.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var values []T
+	for rows.Next() {
+		var value T
+		if err := rows.Scan(&value); err != nil {
+			return nil, err
+		}
+		values = append(values, value)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return values, rows.Close()
 }

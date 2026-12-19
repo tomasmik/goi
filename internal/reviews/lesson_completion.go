@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/tomasmik/goi/internal/sqlvalue"
 	"github.com/tomasmik/goi/internal/srs"
 )
 
@@ -18,7 +19,7 @@ func (s *Store) ReconcileCompletedLessons(ctx context.Context) error {
 		return fmt.Errorf("begin lesson reconciliation: %w", err)
 	}
 	defer tx.Rollback()
-	rows, err := tx.QueryContext(ctx, `
+	reviewIDs, err := sqlvalue.QueryColumn[int64](ctx, tx, `
 		SELECT rs.id
 		FROM review_sessions rs
 		JOIN lesson_sessions ls ON ls.id = rs.lesson_session_id
@@ -27,22 +28,6 @@ func (s *Store) ReconcileCompletedLessons(ctx context.Context) error {
 		ORDER BY rs.id`)
 	if err != nil {
 		return fmt.Errorf("find unfinished lesson completions: %w", err)
-	}
-	var reviewIDs []int64
-	for rows.Next() {
-		var id int64
-		if err := rows.Scan(&id); err != nil {
-			rows.Close()
-			return fmt.Errorf("scan unfinished lesson completion: %w", err)
-		}
-		reviewIDs = append(reviewIDs, id)
-	}
-	if err := rows.Err(); err != nil {
-		rows.Close()
-		return fmt.Errorf("read unfinished lesson completions: %w", err)
-	}
-	if err := rows.Close(); err != nil {
-		return fmt.Errorf("close unfinished lesson completions: %w", err)
 	}
 	for _, reviewID := range reviewIDs {
 		if err := completeLessonReviewTx(ctx, tx, reviewID); err != nil {

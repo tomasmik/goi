@@ -220,7 +220,7 @@ func (h *SettingsHandler) forgetCreatedToken(tokenID int64) string {
 func (h *SettingsHandler) revoke(w http.ResponseWriter, r *http.Request) {
 	id, ok := internalweb.PathID(r)
 	if !ok {
-		h.renderer.NotFound(w, internalweb.NotFoundPage{
+		h.renderer.NotFound(w, internalweb.MessagePage{
 			Title:       "Extension token not found",
 			Heading:     "Extension token not found",
 			Message:     "This extension token link is not valid.",
@@ -250,7 +250,7 @@ func (h *SettingsHandler) revoke(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *SettingsHandler) renderTokenActionError(w http.ResponseWriter, message string) {
-	h.renderer.RenderStatus(w, http.StatusBadRequest, "not-found.html", internalweb.NotFoundPage{
+	h.renderer.Message(w, http.StatusBadRequest, internalweb.MessagePage{
 		Title:       "Could not remove token",
 		Heading:     "Could not remove token",
 		Message:     message,

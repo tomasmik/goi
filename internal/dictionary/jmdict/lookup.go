@@ -1,10 +1,12 @@
 package jmdict
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"fmt"
-	"sort"
+	"slices"
+	"strings"
 
 	"github.com/tomasmik/goi/internal/sqlvalue"
 	"github.com/tomasmik/goi/internal/textnorm"
@@ -53,27 +55,7 @@ func (c *Cache) Lookup(ctx context.Context, expression, reading string) (Match, 
 			readingPriority: pair.readingPriority,
 		})
 	}
-	sort.SliceStable(ranked, func(left, right int) bool {
-		if ranked[left].exactWritten != ranked[right].exactWritten {
-			return ranked[left].exactWritten
-		}
-		if ranked[left].readingPriority != ranked[right].readingPriority {
-			return ranked[left].readingPriority < ranked[right].readingPriority
-		}
-		if ranked[left].writtenPriority != ranked[right].writtenPriority {
-			return ranked[left].writtenPriority < ranked[right].writtenPriority
-		}
-		if ranked[left].SourceOrder != ranked[right].SourceOrder {
-			return ranked[left].SourceOrder < ranked[right].SourceOrder
-		}
-		if ranked[left].EntrySequence != ranked[right].EntrySequence {
-			return ranked[left].EntrySequence < ranked[right].EntrySequence
-		}
-		if ranked[left].Written != ranked[right].Written {
-			return ranked[left].Written < ranked[right].Written
-		}
-		return ranked[left].Reading < ranked[right].Reading
-	})
+	slices.SortStableFunc(ranked, compareRanked)
 	match.Candidates = make([]Candidate, len(ranked))
 	for index := range ranked {
 		match.Candidates[index] = ranked[index].Candidate
@@ -108,6 +90,25 @@ type rankedCandidate struct {
 	readingPriority int
 }
 
+// compareRanked puts exact written matches first, then the most common
+// readings and spellings, then JMdict's own order.
+func compareRanked(left, right rankedCandidate) int {
+	if left.exactWritten != right.exactWritten {
+		if left.exactWritten {
+			return -1
+		}
+		return 1
+	}
+	return cmp.Or(
+		cmp.Compare(left.readingPriority, right.readingPriority),
+		cmp.Compare(left.writtenPriority, right.writtenPriority),
+		cmp.Compare(left.SourceOrder, right.SourceOrder),
+		cmp.Compare(left.EntrySequence, right.EntrySequence),
+		strings.Compare(left.Written, right.Written),
+		strings.Compare(left.Reading, right.Reading),
+	)
+}
+
 func (pair lookupPair) matchType() string {
 	if pair.exactWritten {
 		return "written"
@@ -120,7 +121,7 @@ func (pair lookupPair) combinedPriority() int {
 }
 
 func (c *Cache) loadWrittenPairs(ctx context.Context, expression, reading string, pairs map[string]lookupPair) error {
-	rows, err := c.db.QueryContext(ctx, `
+	err := c.loadPairs(ctx, pairs, true, `
 		SELECT e.ent_seq, k.id, r.id, k.text, r.text,
 		       k.priority_rank, r.priority_rank, e.source_order
 		FROM jmdict_kanji k
@@ -131,26 +132,14 @@ func (c *Cache) loadWrittenPairs(ctx context.Context, expression, reading string
 	if err != nil {
 		return fmt.Errorf("look up JMdict written form: %w", err)
 	}
-	defer rows.Close()
-	for rows.Next() {
-		var pair lookupPair
-		if err := rows.Scan(
-			&pair.sequence, &pair.kanjiID, &pair.readingID, &pair.written, &pair.reading,
-			&pair.writtenPriority, &pair.readingPriority, &pair.sourceOrder,
-		); err != nil {
-			return fmt.Errorf("scan JMdict written match: %w", err)
-		}
-		pair.exactWritten = true
-		mergeLookupPair(pairs, pair)
-	}
-	return rows.Err()
+	return nil
 }
 
 func (c *Cache) loadReadingPairs(ctx context.Context, expression, suppliedReading string, pairs map[string]lookupPair) error {
 	if suppliedReading != "" && expression != suppliedReading {
 		return nil
 	}
-	rows, err := c.db.QueryContext(ctx, `
+	err := c.loadPairs(ctx, pairs, false, `
 		SELECT e.ent_seq, k.id, r.id, COALESCE(k.text, ''), r.text,
 		       COALESCE(k.priority_rank, ?), r.priority_rank, e.source_order
 		FROM jmdict_readings r
@@ -161,14 +150,22 @@ func (c *Cache) loadReadingPairs(ctx context.Context, expression, suppliedReadin
 	if err != nil {
 		return fmt.Errorf("look up JMdict reading: %w", err)
 	}
+	return nil
+}
+
+func (c *Cache) loadPairs(ctx context.Context, pairs map[string]lookupPair, exactWritten bool, query string, args ...any) error {
+	rows, err := c.db.QueryContext(ctx, query, args...)
+	if err != nil {
+		return err
+	}
 	defer rows.Close()
 	for rows.Next() {
-		var pair lookupPair
+		pair := lookupPair{exactWritten: exactWritten}
 		if err := rows.Scan(
 			&pair.sequence, &pair.kanjiID, &pair.readingID, &pair.written, &pair.reading,
 			&pair.writtenPriority, &pair.readingPriority, &pair.sourceOrder,
 		); err != nil {
-			return fmt.Errorf("scan JMdict reading match: %w", err)
+			return err
 		}
 		mergeLookupPair(pairs, pair)
 	}
@@ -215,47 +212,33 @@ func (c *Cache) loadSenses(ctx context.Context, pair lookupPair) ([]Sense, error
 	senses := make([]Sense, 0, len(senseRows))
 	for _, row := range senseRows {
 		sense := Sense{Number: row.number, UsuallyKana: row.usuallyKana}
-		glossRows, err := c.db.QueryContext(ctx, `SELECT text, language, gloss_type FROM jmdict_glosses WHERE sense_id = ? ORDER BY position`, row.id)
-		if err != nil {
-			return nil, fmt.Errorf("load JMdict glosses: %w", err)
-		}
-		for glossRows.Next() {
-			var gloss Gloss
-			if err := glossRows.Scan(&gloss.Text, &gloss.Language, &gloss.Type); err != nil {
-				glossRows.Close()
-				return nil, err
-			}
-			sense.Glosses = append(sense.Glosses, gloss)
-		}
-		if err := glossRows.Err(); err != nil {
-			glossRows.Close()
+		if sense.Glosses, err = c.loadGlosses(ctx, row.id); err != nil {
 			return nil, err
 		}
-		if err := glossRows.Close(); err != nil {
-			return nil, err
-		}
-		posRows, err := c.db.QueryContext(ctx, `SELECT value FROM jmdict_pos WHERE sense_id = ? ORDER BY position`, row.id)
+		sense.PartsOfSpeech, err = sqlvalue.QueryColumn[string](ctx, c.db, `SELECT value FROM jmdict_pos WHERE sense_id = ? ORDER BY position`, row.id)
 		if err != nil {
 			return nil, fmt.Errorf("load JMdict parts of speech: %w", err)
-		}
-		for posRows.Next() {
-			var value string
-			if err := posRows.Scan(&value); err != nil {
-				posRows.Close()
-				return nil, err
-			}
-			sense.PartsOfSpeech = append(sense.PartsOfSpeech, value)
-		}
-		if err := posRows.Err(); err != nil {
-			posRows.Close()
-			return nil, err
-		}
-		if err := posRows.Close(); err != nil {
-			return nil, err
 		}
 		senses = append(senses, sense)
 	}
 	return senses, nil
+}
+
+func (c *Cache) loadGlosses(ctx context.Context, senseID int64) ([]Gloss, error) {
+	rows, err := c.db.QueryContext(ctx, `SELECT text, language, gloss_type FROM jmdict_glosses WHERE sense_id = ? ORDER BY position`, senseID)
+	if err != nil {
+		return nil, fmt.Errorf("load JMdict glosses: %w", err)
+	}
+	defer rows.Close()
+	var glosses []Gloss
+	for rows.Next() {
+		var gloss Gloss
+		if err := rows.Scan(&gloss.Text, &gloss.Language, &gloss.Type); err != nil {
+			return nil, err
+		}
+		glosses = append(glosses, gloss)
+	}
+	return glosses, rows.Err()
 }
 
 func isKana(value string) bool {

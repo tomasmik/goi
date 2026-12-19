@@ -101,3 +101,26 @@ func TestCandidateExpressionDefaultsUsuallyKanaWordsToKana(t *testing.T) {
 		}
 	}
 }
+
+func TestSelectedCandidateIDPrecedence(t *testing.T) {
+	first := jmdict.Candidate{EntrySequence: 1, Written: "生", Reading: "なま"}
+	second := jmdict.Candidate{EntrySequence: 2, Written: "生", Reading: "せい"}
+	candidates := []jmdict.Candidate{first, second}
+	suggested := int64(2)
+	capture := Capture{SuggestedEntrySequence: &suggested}
+
+	if id, stale := selectedCandidateID(candidates, Capture{}, detailForm{}); id != candidateID(first) || stale {
+		t.Fatalf("default = %q, %t, want first candidate", id, stale)
+	}
+	if id, _ := selectedCandidateID(candidates, capture, detailForm{}); id != candidateID(second) {
+		t.Fatalf("suggested = %q, want second candidate", id)
+	}
+	submitted := detailForm{submitted: true, candidateID: candidateID(first)}
+	if id, stale := selectedCandidateID(candidates, capture, submitted); id != candidateID(first) || stale {
+		t.Fatalf("submitted = %q, %t, want first candidate", id, stale)
+	}
+	gone := detailForm{submitted: true, candidateID: "gone"}
+	if id, stale := selectedCandidateID(candidates, capture, gone); id != candidateID(second) || !stale {
+		t.Fatalf("stale submission = %q, %t, want suggested candidate and stale", id, stale)
+	}
+}

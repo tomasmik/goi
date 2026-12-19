@@ -78,9 +78,6 @@ func NewMicrosoftTranslator(config MicrosoftTranslatorConfig) (*MicrosoftTransla
 }
 
 func (translator *MicrosoftTranslator) Translate(ctx context.Context, text string) (Translation, error) {
-	if ctx == nil {
-		return Translation{}, errors.New("context is required")
-	}
 	text = strings.TrimSpace(text)
 	if text == "" {
 		return Translation{}, errors.New("text is required")

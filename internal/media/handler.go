@@ -44,3 +44,12 @@ func (h *Handler) serve(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	http.ServeContent(w, r, "media-"+strconv.FormatInt(id, 10), content.CreatedAt, bytes.NewReader(content.Bytes))
 }
+
+// WritePreview sends an upload that has not been saved, such as a recording
+// the user is listening to before choosing it.
+func WritePreview(w http.ResponseWriter, upload Upload) {
+	w.Header().Set("Content-Type", upload.MimeType)
+	w.Header().Set("Cache-Control", "private, max-age=3600")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	_, _ = w.Write(upload.Content)
+}

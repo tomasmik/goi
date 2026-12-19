@@ -57,7 +57,7 @@ func (h *Handler) list(w http.ResponseWriter, r *http.Request) {
 		status = StatusPending
 	}
 	if status != StatusPending && status != StatusAccepted && status != StatusDiscarded {
-		h.renderer.RenderStatus(w, http.StatusBadRequest, "not-found.html", internalweb.NotFoundPage{
+		h.renderer.Message(w, http.StatusBadRequest, internalweb.MessagePage{
 			Title:       "Invalid inbox filter",
 			Heading:     "Invalid inbox filter",
 			Message:     "Choose pending, accepted, or discarded captures.",
@@ -68,34 +68,20 @@ func (h *Handler) list(w http.ResponseWriter, r *http.Request) {
 	}
 	search := strings.TrimSpace(r.URL.Query().Get("q"))
 	source := strings.TrimSpace(r.URL.Query().Get("source"))
-	totalCount, err := h.store.ListCountFiltered(r.Context(), status, search, source)
+	totalCount, err := h.store.Count(r.Context(), status, search, source)
 	if err != nil {
 		internalweb.InternalError(w, r, "could not load mining inbox", err)
 		return
 	}
 	page, pageCount := miningPage(r.URL.Query().Get("page"), totalCount)
-	captures, err := h.store.ListPageFiltered(r.Context(), status, search, source, maximumCapturePageSize, (page-1)*maximumCapturePageSize)
+	captures, err := h.store.ListPage(r.Context(), status, search, source, maximumCapturePageSize, (page-1)*maximumCapturePageSize)
 	if err != nil {
 		internalweb.InternalError(w, r, "could not load mining inbox", err)
 		return
 	}
-	candidatePreviews := map[int64]CandidatePreview{}
+	var previews map[int64]CandidatePreview
 	if status == StatusPending {
-		candidatePreviews = h.candidatePreviews(r.Context(), captures)
-	}
-	items := make([]ListCapture, 0, len(captures))
-	for _, capture := range captures {
-		preview := candidatePreviews[capture.ID]
-		items = append(items, ListCapture{
-			Capture:          capture,
-			Age:              formatAge(capture.CreatedAt, time.Now()),
-			PositionLabel:    formatTimestamp(capture.SourcePositionMS),
-			ClearMatch:       preview.State == EnrichmentReady && preview.Count == 1,
-			SuggestedReading: preview.Reading,
-			MeaningPreview:   preview.Meaning,
-			MatchCount:       preview.Count,
-			MatchState:       preview.State,
-		})
+		previews = h.candidatePreviews(r.Context(), captures)
 	}
 	var previousURL, nextURL string
 	if page > 1 {
@@ -106,7 +92,7 @@ func (h *Handler) list(w http.ResponseWriter, r *http.Request) {
 	}
 	counts := make(map[Status]int, 3)
 	for _, captureStatus := range []Status{StatusPending, StatusAccepted, StatusDiscarded} {
-		counts[captureStatus], err = h.store.ListCount(r.Context(), captureStatus)
+		counts[captureStatus], err = h.store.Count(r.Context(), captureStatus, "", "")
 		if err != nil {
 			internalweb.InternalError(w, r, "could not load mining counts", err)
 			return
@@ -115,7 +101,7 @@ func (h *Handler) list(w http.ResponseWriter, r *http.Request) {
 	h.renderer.Render(w, "mining.html", ListPage{
 		Title:          "Mining inbox",
 		Status:         status,
-		Items:          items,
+		Items:          listItems(captures, previews, time.Now()),
 		Page:           page,
 		PageCount:      pageCount,
 		PreviousURL:    previousURL,
@@ -131,6 +117,24 @@ func (h *Handler) list(w http.ResponseWriter, r *http.Request) {
 		AcceptedURL:    miningFilteredListURL(StatusAccepted, 1, search, source),
 		DiscardedURL:   miningFilteredListURL(StatusDiscarded, 1, search, source),
 	})
+}
+
+func listItems(captures []Capture, previews map[int64]CandidatePreview, now time.Time) []ListCapture {
+	items := make([]ListCapture, 0, len(captures))
+	for _, capture := range captures {
+		preview := previews[capture.ID]
+		items = append(items, ListCapture{
+			Capture:          capture,
+			Age:              formatAge(capture.CreatedAt, now),
+			PositionLabel:    formatTimestamp(capture.SourcePositionMS),
+			ClearMatch:       preview.State == EnrichmentReady && preview.Count == 1,
+			SuggestedReading: preview.Reading,
+			MeaningPreview:   preview.Meaning,
+			MatchCount:       preview.Count,
+			MatchState:       preview.State,
+		})
+	}
+	return items
 }
 
 func (h *Handler) candidatePreviews(ctx context.Context, captures []Capture) map[int64]CandidatePreview {
@@ -159,14 +163,14 @@ func (h *Handler) candidatePreviews(ctx context.Context, captures []Capture) map
 
 func (h *Handler) bulk(w http.ResponseWriter, r *http.Request) {
 	if err := parseSmallForm(w, r); err != nil {
-		h.renderer.RenderStatus(w, http.StatusBadRequest, "not-found.html", internalweb.NotFoundPage{Title: "Bulk action failed", Heading: "Bulk action failed", Message: publicError(err), ReturnURL: "/mining", ReturnLabel: "Back to mining"})
+		h.renderBulkError(w, http.StatusBadRequest, publicError(err))
 		return
 	}
 	ids := make([]int64, 0, len(r.Form["capture_id"]))
 	for _, value := range r.Form["capture_id"] {
 		id, ok := positiveInt64(value)
 		if !ok {
-			h.renderer.RenderStatus(w, http.StatusBadRequest, "not-found.html", internalweb.NotFoundPage{Title: "Bulk action failed", Heading: "Bulk action failed", Message: "The capture selection is invalid.", ReturnURL: "/mining", ReturnLabel: "Back to mining"})
+			h.renderBulkError(w, http.StatusBadRequest, "The capture selection is invalid.")
 			return
 		}
 		ids = append(ids, id)
@@ -175,7 +179,7 @@ func (h *Handler) bulk(w http.ResponseWriter, r *http.Request) {
 	if action == "accept_ready" {
 		result, err := h.bulkAccept(r.Context(), ids)
 		if err != nil {
-			h.renderer.RenderStatus(w, http.StatusConflict, "not-found.html", internalweb.NotFoundPage{Title: "Bulk action failed", Heading: "Bulk action failed", Message: publicError(err), ReturnURL: "/mining", ReturnLabel: "Back to mining"})
+			h.renderBulkError(w, http.StatusConflict, publicError(err))
 			return
 		}
 		query := url.Values{}
@@ -192,14 +196,24 @@ func (h *Handler) bulk(w http.ResponseWriter, r *http.Request) {
 	case "restore":
 		from, to = StatusDiscarded, StatusPending
 	default:
-		h.renderer.RenderStatus(w, http.StatusBadRequest, "not-found.html", internalweb.NotFoundPage{Title: "Bulk action failed", Heading: "Bulk action failed", Message: "That bulk action is not available.", ReturnURL: "/mining", ReturnLabel: "Back to mining"})
+		h.renderBulkError(w, http.StatusBadRequest, "That bulk action is not available.")
 		return
 	}
 	if err := h.store.BulkTransition(r.Context(), ids, from, to); err != nil {
-		h.renderer.RenderStatus(w, http.StatusConflict, "not-found.html", internalweb.NotFoundPage{Title: "Bulk action failed", Heading: "Bulk action failed", Message: publicError(err), ReturnURL: "/mining", ReturnLabel: "Back to mining"})
+		h.renderBulkError(w, http.StatusConflict, publicError(err))
 		return
 	}
 	http.Redirect(w, r, miningListURL(to, 1), http.StatusSeeOther)
+}
+
+func (h *Handler) renderBulkError(w http.ResponseWriter, status int, message string) {
+	h.renderer.Message(w, status, internalweb.MessagePage{
+		Title:       "Bulk action failed",
+		Heading:     "Bulk action failed",
+		Message:     message,
+		ReturnURL:   "/mining",
+		ReturnLabel: "Back to mining",
+	})
 }
 
 func (h *Handler) bulkAccept(ctx context.Context, ids []int64) (BulkAcceptResult, error) {

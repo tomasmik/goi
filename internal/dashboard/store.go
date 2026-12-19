@@ -134,53 +134,18 @@ func (s *Store) Summary(ctx context.Context, now time.Time) (Summary, error) {
 	if err != nil {
 		return Summary{}, err
 	}
-	weekStart := statistics.LocalWeekStart(now, location)
 	summary.AvailableLessons, err = s.lessons.AvailableCount(ctx)
 	if err != nil {
 		return Summary{}, fmt.Errorf("load available lessons: %w", err)
 	}
-	summary.DueReviews, err = s.reviews.DueCountAt(ctx, now)
+	summary.DueReviews, err = s.reviews.DueCount(ctx, now)
 	if err != nil {
 		return Summary{}, fmt.Errorf("load due reviews: %w", err)
 	}
-	if err := s.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM vocabulary WHERE status = 'active'").Scan(&summary.ActiveWords); err != nil {
-		return Summary{}, fmt.Errorf("load active words: %w", err)
+	if err := s.loadActiveReview(ctx, &summary); err != nil {
+		return Summary{}, err
 	}
-	if err := s.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM vocabulary").Scan(&summary.VocabularyCount); err != nil {
-		return Summary{}, fmt.Errorf("load vocabulary count: %w", err)
-	}
-	if err := s.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM mining_captures WHERE status = 'pending'").Scan(&summary.PendingCaptures); err != nil {
-		return Summary{}, fmt.Errorf("load pending mining captures: %w", err)
-	}
-	if err := s.db.QueryRowContext(ctx, `
-		SELECT COALESCE((
-			SELECT id FROM lesson_sessions
-			WHERE status = 'active'
-			ORDER BY id DESC LIMIT 1
-		), 0)`).Scan(&summary.ActiveLessonSessionID); err != nil {
-		return Summary{}, fmt.Errorf("load active lesson: %w", err)
-	}
-	if err := s.db.QueryRowContext(ctx, `
-		SELECT COALESCE(rs.id, 0),
-		       COALESCE((
-		           SELECT SUM(completed)
-		           FROM (
-		               SELECT MIN(CASE WHEN rsi2.status = 'completed' THEN 1 ELSE 0 END) completed
-		               FROM review_session_items rsi2
-		               WHERE rsi2.session_id = rs.id
-		               GROUP BY rsi2.vocabulary_id
-		           )
-		       ), 0),
-		       COUNT(DISTINCT rsi.vocabulary_id)
-		FROM (SELECT id FROM review_sessions
-		      WHERE kind = 'normal' AND lesson_session_id IS NULL AND status IN ('active', 'paused')
-		      ORDER BY id DESC LIMIT 1) rs
-		LEFT JOIN review_session_items rsi ON rsi.session_id = rs.id`).Scan(
-		&summary.ActiveReviewSessionID, &summary.ActiveReviewCompleted, &summary.ActiveReviewTotal,
-	); err != nil {
-		return Summary{}, fmt.Errorf("load active reviews: %w", err)
-	}
-	summary.Leeches, err = s.reviews.LeechCount(ctx, now.UTC())
+	summary.Leeches, err = s.reviews.LeechCount(ctx)
 	if err != nil {
 		return Summary{}, err
 	}
@@ -191,37 +156,14 @@ func (s *Store) Summary(ctx context.Context, now time.Time) (Summary, error) {
 	summary.WeeklyReviews = weekly.Reviews
 	summary.WeeklyCorrect = weekly.Correct
 	summary.WeeklyTotal = weekly.Total
-	dayStart := statistics.LocalDayStart(now, location)
-	periods := []struct {
-		name  string
-		start time.Time
-		end   time.Time
-		value *int
-	}{
-		{name: "today", start: dayStart, end: dayStart.AddDate(0, 0, 1), value: &summary.LearnedToday},
-		{name: "week", start: weekStart, end: weekStart.AddDate(0, 0, 7), value: &summary.LearnedWeek},
-		{name: "month", start: time.Date(dayStart.Year(), dayStart.Month(), 1, 0, 0, 0, 0, location), end: time.Date(dayStart.Year(), dayStart.Month()+1, 1, 0, 0, 0, 0, location), value: &summary.LearnedMonth},
-	}
-	for _, period := range periods {
-		if err := s.db.QueryRowContext(ctx, `
-			SELECT COUNT(*) FROM vocabulary
-			WHERE lesson_completed_at >= ? AND lesson_completed_at < ?`, period.start.Unix(), period.end.Unix()).Scan(period.value); err != nil {
-			return Summary{}, fmt.Errorf("load learned words %s: %w", period.name, err)
-		}
+	if err := s.loadCounts(ctx, &summary, now, location); err != nil {
+		return Summary{}, err
 	}
 	upcoming, err := s.upcomingReviews(ctx, now, location)
 	if err != nil {
 		return Summary{}, err
 	}
 	summary.UpcomingReviews = upcoming
-	if err := s.db.QueryRowContext(ctx, `
-		SELECT COUNT(*) FROM srs_states ss
-		JOIN vocabulary v ON v.id = ss.vocabulary_id
-		WHERE v.status = 'active'
-		  AND ss.suspended_at IS NULL
-		  AND ss.due_at >= ? AND ss.due_at < ?`, dayStart.AddDate(0, 0, 1).Unix(), dayStart.AddDate(0, 0, 2).Unix()).Scan(&summary.TomorrowReviews); err != nil {
-		return Summary{}, fmt.Errorf("load tomorrow reviews: %w", err)
-	}
 	stageCounts, err := s.StageCounts(ctx)
 	if err != nil {
 		return Summary{}, err
@@ -242,6 +184,69 @@ func (s *Store) Summary(ctx context.Context, now time.Time) (Summary, error) {
 		return Summary{}, err
 	}
 	return summary, nil
+}
+
+func (s *Store) loadActiveReview(ctx context.Context, summary *Summary) error {
+	err := s.db.QueryRowContext(ctx, `
+		SELECT COALESCE(rs.id, 0),
+		       COALESCE((
+		           SELECT SUM(completed)
+		           FROM (
+		               SELECT MIN(CASE WHEN rsi2.status = 'completed' THEN 1 ELSE 0 END) completed
+		               FROM review_session_items rsi2
+		               WHERE rsi2.session_id = rs.id
+		               GROUP BY rsi2.vocabulary_id
+		           )
+		       ), 0),
+		       COUNT(DISTINCT rsi.vocabulary_id)
+		FROM (SELECT id FROM review_sessions
+		      WHERE kind = 'normal' AND lesson_session_id IS NULL AND status IN ('active', 'paused')
+		      ORDER BY id DESC LIMIT 1) rs
+		LEFT JOIN review_session_items rsi ON rsi.session_id = rs.id`).Scan(
+		&summary.ActiveReviewSessionID, &summary.ActiveReviewCompleted, &summary.ActiveReviewTotal,
+	)
+	if err != nil {
+		return fmt.Errorf("load active reviews: %w", err)
+	}
+	return nil
+}
+
+func (s *Store) loadCounts(ctx context.Context, summary *Summary, now time.Time, location *time.Location) error {
+	dayStart := statistics.LocalDayStart(now, location)
+	weekStart := statistics.LocalWeekStart(now, location)
+	monthStart := time.Date(dayStart.Year(), dayStart.Month(), 1, 0, 0, 0, 0, location)
+	const learnedBetween = "SELECT COUNT(*) FROM vocabulary WHERE lesson_completed_at >= ? AND lesson_completed_at < ?"
+	queries := []struct {
+		name        string
+		destination any
+		statement   string
+		arguments   []any
+	}{
+		{"active words", &summary.ActiveWords, "SELECT COUNT(*) FROM vocabulary WHERE status = 'active'", nil},
+		{"vocabulary count", &summary.VocabularyCount, "SELECT COUNT(*) FROM vocabulary", nil},
+		{"pending mining captures", &summary.PendingCaptures, "SELECT COUNT(*) FROM mining_captures WHERE status = 'pending'", nil},
+		{"active lesson", &summary.ActiveLessonSessionID, `
+			SELECT COALESCE((
+				SELECT id FROM lesson_sessions
+				WHERE status = 'active'
+				ORDER BY id DESC LIMIT 1
+			), 0)`, nil},
+		{"learned words today", &summary.LearnedToday, learnedBetween, []any{dayStart.Unix(), dayStart.AddDate(0, 0, 1).Unix()}},
+		{"learned words week", &summary.LearnedWeek, learnedBetween, []any{weekStart.Unix(), weekStart.AddDate(0, 0, 7).Unix()}},
+		{"learned words month", &summary.LearnedMonth, learnedBetween, []any{monthStart.Unix(), monthStart.AddDate(0, 1, 0).Unix()}},
+		{"tomorrow reviews", &summary.TomorrowReviews, `
+			SELECT COUNT(*) FROM srs_states ss
+			JOIN vocabulary v ON v.id = ss.vocabulary_id
+			WHERE v.status = 'active'
+			  AND ss.suspended_at IS NULL
+			  AND ss.due_at >= ? AND ss.due_at < ?`, []any{dayStart.AddDate(0, 0, 1).Unix(), dayStart.AddDate(0, 0, 2).Unix()}},
+	}
+	for _, query := range queries {
+		if err := s.db.QueryRowContext(ctx, query.statement, query.arguments...).Scan(query.destination); err != nil {
+			return fmt.Errorf("load %s: %w", query.name, err)
+		}
+	}
+	return nil
 }
 
 func (s *Store) loadBackupWarning(ctx context.Context, now time.Time, location *time.Location, summary *Summary) error {

@@ -1,4 +1,4 @@
-package studyerror
+package usererror
 
 import "fmt"
 

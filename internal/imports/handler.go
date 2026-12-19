@@ -173,7 +173,7 @@ func (h *Handler) apply(w http.ResponseWriter, r *http.Request) {
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, 64<<10)
 	if err := r.ParseForm(); err != nil {
-		h.renderer.RenderStatus(w, http.StatusBadRequest, "not-found.html", internalweb.NotFoundPage{
+		h.renderer.Message(w, http.StatusBadRequest, internalweb.MessagePage{
 			Title:       "Could not apply field mapping",
 			Heading:     "Could not apply field mapping",
 			Message:     "The field mapping form is too large or invalid.",
@@ -285,7 +285,7 @@ func (h *Handler) writeStoreError(w http.ResponseWriter, r *http.Request, err er
 }
 
 func (h *Handler) notFound(w http.ResponseWriter) {
-	h.renderer.NotFound(w, internalweb.NotFoundPage{
+	h.renderer.NotFound(w, internalweb.MessagePage{
 		Title:       "Import not found",
 		Heading:     "Import not found",
 		Message:     "This import may have expired, or the link may be out of date.",
@@ -310,43 +310,20 @@ func userErrorResponse(err error) (string, int, bool) {
 }
 
 func mappingFromRequest(r *http.Request) (Mapping, error) {
-	mapping := Mapping{
-		ExpressionField:    -1,
-		PronunciationField: -1,
-		MeaningField:       -1,
-		NotesField:         -1,
-		ExampleField:       -1,
-		TranslationField:   -1,
-		AudioField:         -1,
-		PictureField:       -1,
-		KnownElsewhere:     r.FormValue("import_as") == "known",
-		AllowDuplicate:     r.FormValue("duplicates") == "create",
-		ExtendedFields:     true,
-	}
-	fields := []struct {
-		name     string
-		target   *int
-		optional bool
-	}{
-		{name: "expression_field", target: &mapping.ExpressionField},
-		{name: "pronunciation_field", target: &mapping.PronunciationField},
-		{name: "meaning_field", target: &mapping.MeaningField},
-		{name: "notes_field", target: &mapping.NotesField, optional: true},
-		{name: "example_field", target: &mapping.ExampleField, optional: true},
-		{name: "translation_field", target: &mapping.TranslationField, optional: true},
-		{name: "audio_field", target: &mapping.AudioField},
-		{name: "picture_field", target: &mapping.PictureField},
-	}
-	for _, field := range fields {
-		raw := r.FormValue(field.name)
-		if field.optional && raw == "" {
+	mapping := unsetMapping()
+	mapping.KnownElsewhere = r.FormValue("import_as") == "known"
+	mapping.AllowDuplicate = r.FormValue("duplicates") == "create"
+	mapping.ExtendedFields = true
+	for _, role := range mappingRoles {
+		raw := r.FormValue(role + "_field")
+		if raw == "" && (role == "notes" || role == "example" || role == "translation") {
 			continue
 		}
 		value, err := strconv.Atoi(raw)
 		if err != nil {
-			return mapping, invalidMapping(fmt.Sprintf("invalid %s", strings.ReplaceAll(field.name, "_", " ")))
+			return mapping, invalidMapping("invalid " + role + " field")
 		}
-		*field.target = value
+		*mapping.field(role) = value
 	}
 	return mapping, nil
 }
@@ -408,50 +385,11 @@ func truncatePreviewField(value string) string {
 }
 
 func suggestedMapping(fields []string) Mapping {
-	mapping := Mapping{
-		ExpressionField:    -1,
-		PronunciationField: -1,
-		MeaningField:       -1,
-		NotesField:         -1,
-		ExampleField:       -1,
-		TranslationField:   -1,
-		AudioField:         -1,
-		PictureField:       -1,
-	}
-	for index, field := range fields {
-		switch importedFieldRole(strings.Split(field, " / ")[0]) {
-		case "expression":
-			if mapping.ExpressionField == -1 {
-				mapping.ExpressionField = index
-			}
-		case "pronunciation":
-			if mapping.PronunciationField == -1 {
-				mapping.PronunciationField = index
-			}
-		case "meaning":
-			if mapping.MeaningField == -1 {
-				mapping.MeaningField = index
-			}
-		case "notes":
-			if mapping.NotesField == -1 {
-				mapping.NotesField = index
-			}
-		case "example":
-			if mapping.ExampleField == -1 {
-				mapping.ExampleField = index
-			}
-		case "translation":
-			if mapping.TranslationField == -1 {
-				mapping.TranslationField = index
-			}
-		case "audio":
-			if mapping.AudioField == -1 {
-				mapping.AudioField = index
-			}
-		case "picture":
-			if mapping.PictureField == -1 {
-				mapping.PictureField = index
-			}
+	mapping := unsetMapping()
+	for index, name := range fields {
+		target := mapping.field(importedFieldRole(strings.Split(name, " / ")[0]))
+		if target != nil && *target == -1 {
+			*target = index
 		}
 	}
 	return mapping

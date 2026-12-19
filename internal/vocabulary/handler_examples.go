@@ -15,19 +15,11 @@ import (
 )
 
 func (h *Handler) createExample(w http.ResponseWriter, r *http.Request) {
-	id, ok := internalweb.PathID(r)
-	if !ok {
-		h.notFound(w)
-		return
-	}
-	if err := parseExampleForm(w, r); err != nil {
-		h.renderExampleRequestError(w, r, id, 0, err)
-		return
-	}
-	item, ok := h.loadExampleItem(w, r, id)
+	item, _, ok := h.loadExampleRequest(w, r, false)
 	if !ok {
 		return
 	}
+	id := item.ID
 	targetSurface := strings.TrimSpace(r.FormValue("target_surface"))
 	if targetSurface == "" {
 		targetSurface = item.Expression
@@ -46,29 +38,11 @@ func (h *Handler) createExample(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) updateExample(w http.ResponseWriter, r *http.Request) {
-	vocabularyID, ok := internalweb.PathID(r)
-	if !ok {
-		h.notFound(w)
-		return
-	}
-	exampleID, ok := exampleID(r)
-	if !ok {
-		h.notFound(w)
-		return
-	}
-	if err := parseExampleForm(w, r); err != nil {
-		h.renderExampleRequestError(w, r, vocabularyID, exampleID, err)
-		return
-	}
-	item, ok := h.loadExampleItem(w, r, vocabularyID)
+	item, existing, ok := h.loadExampleRequest(w, r, true)
 	if !ok {
 		return
 	}
-	existing, ok := findExample(item.Examples, exampleID)
-	if !ok {
-		h.notFound(w)
-		return
-	}
+	vocabularyID, exampleID := item.ID, existing.ID
 	targetSurface := strings.TrimSpace(r.FormValue("target_surface"))
 	if targetSurface == "" {
 		targetSurface = item.Expression
@@ -93,18 +67,8 @@ func (h *Handler) updateExample(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) deleteExample(w http.ResponseWriter, r *http.Request) {
-	vocabularyID, ok := internalweb.PathID(r)
+	vocabularyID, exampleID, ok := h.readExampleRequest(w, r, true)
 	if !ok {
-		h.notFound(w)
-		return
-	}
-	exampleID, ok := exampleID(r)
-	if !ok {
-		h.notFound(w)
-		return
-	}
-	if err := parseExampleForm(w, r); err != nil {
-		h.renderExampleRequestError(w, r, vocabularyID, exampleID, err)
 		return
 	}
 	if r.FormValue("confirmed") != "1" {
@@ -126,20 +90,12 @@ func (h *Handler) deleteExample(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) generateExample(w http.ResponseWriter, r *http.Request) {
-	id, ok := internalweb.PathID(r)
-	if !ok {
-		h.notFound(w)
-		return
-	}
-	if err := parseExampleForm(w, r); err != nil {
-		h.renderExampleRequestError(w, r, id, 0, err)
-		return
-	}
-	item, ok := h.loadExampleItem(w, r, id)
+	item, _, ok := h.loadExampleRequest(w, r, false)
 	if !ok {
 		return
 	}
-	if h.generator == nil || !h.generator.Available() {
+	id := item.ID
+	if !exampleGenerationAvailable(h.generator) {
 		h.renderExampleStatus(w, r, item, http.StatusUnprocessableEntity, "", "Example generation is not configured. Set it up in Settings.")
 		return
 	}
@@ -161,81 +117,49 @@ func (h *Handler) generateExample(w http.ResponseWriter, r *http.Request) {
 		h.renderExampleStatus(w, r, item, http.StatusBadGateway, "", "Could not generate an example. Check the configured provider and try again.")
 		return
 	}
-	if _, err := h.examples.CreateGeneratedIfEmpty(r.Context(), id, item.ContentRevision, examples.Input{
+	_, err = h.examples.CreateGeneratedIfEmpty(r.Context(), id, item.ContentRevision, examples.Input{
 		Sentence:      generated.Sentence,
 		Translation:   generated.Translation,
 		TargetSurface: generated.TargetSurface,
 		Provider:      generated.Provider,
 		Model:         generated.Model,
-	}); errors.Is(err, examples.ErrAlreadyExists) {
-		item, ok := h.loadExampleItem(w, r, id)
-		if !ok {
-			return
-		}
-		h.renderExampleStatus(w, r, item, http.StatusConflict, "", "An example was added while generation was running.")
-		return
-	} else if errors.Is(err, examples.ErrVocabularyChanged) {
-		item, ok := h.loadExampleItem(w, r, id)
-		if !ok {
-			return
-		}
-		h.renderExampleStatus(w, r, item, http.StatusConflict, "", "The word changed while generation was running. Review it and try again.")
-		return
-	} else if errors.Is(err, sql.ErrNoRows) {
+	})
+	var conflict string
+	switch {
+	case errors.Is(err, examples.ErrAlreadyExists):
+		conflict = "An example was added while generation was running."
+	case errors.Is(err, examples.ErrVocabularyChanged):
+		conflict = "The word changed while generation was running. Review it and try again."
+	case errors.Is(err, sql.ErrNoRows):
 		h.notFound(w)
 		return
-	} else if err != nil {
+	case err != nil:
 		internalweb.InternalError(w, r, "could not save generated example", err)
+		return
+	}
+	if conflict != "" {
+		if item, ok = h.loadExampleItem(w, r, id); ok {
+			h.renderExampleStatus(w, r, item, http.StatusConflict, "", conflict)
+		}
 		return
 	}
 	h.redirectToExamples(w, r, id, "generated")
 }
 
 func (h *Handler) generateExampleFields(w http.ResponseWriter, r *http.Request) {
-	vocabularyID, ok := internalweb.PathID(r)
-	if !ok {
-		h.notFound(w)
-		return
+	if item, example, ok := h.loadExampleRequest(w, r, true); ok {
+		h.renderGeneratedExampleDraft(w, r, item, example.ID)
 	}
-	exampleID, ok := exampleID(r)
-	if !ok {
-		h.notFound(w)
-		return
-	}
-	if err := parseExampleForm(w, r); err != nil {
-		h.renderExampleRequestError(w, r, vocabularyID, exampleID, err)
-		return
-	}
-	item, ok := h.loadExampleItem(w, r, vocabularyID)
-	if !ok {
-		return
-	}
-	if _, ok := findExample(item.Examples, exampleID); !ok {
-		h.notFound(w)
-		return
-	}
-	h.renderGeneratedExampleDraft(w, r, item, exampleID)
 }
 
 func (h *Handler) generateExampleDraft(w http.ResponseWriter, r *http.Request) {
-	id, ok := internalweb.PathID(r)
-	if !ok {
-		h.notFound(w)
-		return
+	if item, _, ok := h.loadExampleRequest(w, r, false); ok {
+		h.renderGeneratedExampleDraft(w, r, item, 0)
 	}
-	if err := parseExampleForm(w, r); err != nil {
-		h.renderExampleRequestError(w, r, id, 0, err)
-		return
-	}
-	item, ok := h.loadExampleItem(w, r, id)
-	if !ok {
-		return
-	}
-	h.renderGeneratedExampleDraft(w, r, item, 0)
 }
 
 func (h *Handler) renderGeneratedExampleDraft(w http.ResponseWriter, r *http.Request, item Item, exampleID int64) {
-	if h.generator == nil || !h.generator.Available() || item.Pronunciation == "" || len(item.Meanings) == 0 {
+	if !exampleGenerationAvailable(h.generator) || item.Pronunciation == "" || len(item.Meanings) == 0 {
 		h.renderExampleStatus(w, r, item, http.StatusUnprocessableEntity, "", "Add a reading and meaning, then configure example generation.")
 		return
 	}
@@ -258,6 +182,45 @@ func (h *Handler) renderGeneratedExampleDraft(w http.ResponseWriter, r *http.Req
 		TargetSurface: generated.TargetSurface,
 	}
 	h.renderer.Render(w, "vocabulary-edit.html", page)
+}
+
+func (h *Handler) readExampleRequest(w http.ResponseWriter, r *http.Request, withExample bool) (int64, int64, bool) {
+	vocabularyID, ok := internalweb.PathID(r)
+	if !ok {
+		h.notFound(w)
+		return 0, 0, false
+	}
+	var id int64
+	if withExample {
+		if id, ok = exampleID(r); !ok {
+			h.notFound(w)
+			return 0, 0, false
+		}
+	}
+	if err := parseExampleForm(w, r); err != nil {
+		h.renderExampleRequestError(w, r, vocabularyID, id, err)
+		return 0, 0, false
+	}
+	return vocabularyID, id, true
+}
+
+func (h *Handler) loadExampleRequest(w http.ResponseWriter, r *http.Request, withExample bool) (Item, examples.Example, bool) {
+	vocabularyID, id, ok := h.readExampleRequest(w, r, withExample)
+	if !ok {
+		return Item{}, examples.Example{}, false
+	}
+	item, ok := h.loadExampleItem(w, r, vocabularyID)
+	if !ok {
+		return Item{}, examples.Example{}, false
+	}
+	if !withExample {
+		return item, examples.Example{}, true
+	}
+	example, ok := findExample(item.Examples, id)
+	if !ok {
+		h.notFound(w)
+	}
+	return item, example, ok
 }
 
 func (h *Handler) loadExampleItem(w http.ResponseWriter, r *http.Request, id int64) (Item, bool) {
@@ -300,29 +263,26 @@ func (h *Handler) renderExampleError(w http.ResponseWriter, r *http.Request, ite
 		h.notFound(w)
 		return
 	}
-	if message, ok := internalweb.UserErrorMessage(err); ok {
-		if returnToEdit(r) {
-			page := h.editPage(r, item, "", message)
-			page.ExampleForm = ExampleForm{
-				ID:            exampleID,
-				Sentence:      r.FormValue("sentence"),
-				Translation:   r.FormValue("translation"),
-				TargetSurface: r.FormValue("target_surface"),
-			}
-			h.renderer.RenderStatus(w, vocabularyFormErrorStatus(err), "vocabulary-edit.html", page)
-			return
-		}
-		page := h.detailPage(r, item, "", message)
-		page.ExampleForm = ExampleForm{
-			ID:            exampleID,
-			Sentence:      r.FormValue("sentence"),
-			Translation:   r.FormValue("translation"),
-			TargetSurface: r.FormValue("target_surface"),
-		}
-		h.renderer.RenderStatus(w, vocabularyFormErrorStatus(err), "vocabulary-detail.html", page)
+	message, ok := internalweb.UserErrorMessage(err)
+	if !ok {
+		internalweb.InternalError(w, r, fallback, err)
 		return
 	}
-	internalweb.InternalError(w, r, fallback, err)
+	form := ExampleForm{
+		ID:            exampleID,
+		Sentence:      r.FormValue("sentence"),
+		Translation:   r.FormValue("translation"),
+		TargetSurface: r.FormValue("target_surface"),
+	}
+	if returnToEdit(r) {
+		page := h.editPage(r, item, "", message)
+		page.ExampleForm = form
+		h.renderer.RenderStatus(w, vocabularyFormErrorStatus(err), "vocabulary-edit.html", page)
+		return
+	}
+	page := h.detailPage(r, item, "", message)
+	page.ExampleForm = form
+	h.renderer.RenderStatus(w, vocabularyFormErrorStatus(err), "vocabulary-detail.html", page)
 }
 
 func (h *Handler) renderDetailStatus(w http.ResponseWriter, r *http.Request, item Item, status int, notice, message string) {
@@ -357,13 +317,11 @@ func exampleGenerationAvailable(generator examplegen.Generator) bool {
 }
 
 func (h *Handler) redirectToExamples(w http.ResponseWriter, r *http.Request, vocabularyID int64, result string) {
+	location := fmt.Sprintf("/vocabulary/%d", vocabularyID)
 	if returnToEdit(r) {
-		location := fmt.Sprintf("/vocabulary/%d/edit?example=%s#examples", vocabularyID, result)
-		http.Redirect(w, r, location, http.StatusSeeOther)
-		return
+		location += "/edit"
 	}
-	location := fmt.Sprintf("/vocabulary/%d?example=%s#examples", vocabularyID, result)
-	http.Redirect(w, r, location, http.StatusSeeOther)
+	http.Redirect(w, r, location+"?example="+result+"#examples", http.StatusSeeOther)
 }
 
 func returnToEdit(r *http.Request) bool {

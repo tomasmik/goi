@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/tomasmik/goi/internal/sqlvalue"
+	"github.com/tomasmik/goi/internal/usererror"
 )
 
 type Store struct {
@@ -29,16 +30,6 @@ type Values struct {
 	SixMonthReview      bool
 	Theme               string
 	AudioEnabled        bool
-}
-
-type validationError string
-
-func (err validationError) Error() string {
-	return string(err)
-}
-
-func (err validationError) UserMessage() string {
-	return string(err)
 }
 
 func NewStore(db *sql.DB) *Store {
@@ -84,37 +75,37 @@ func (s *Store) Get(ctx context.Context) (Values, error) {
 
 func (s *Store) Update(ctx context.Context, values Values) error {
 	if _, err := time.LoadLocation(values.TimeZone); err != nil {
-		return validationError("invalid timezone")
+		return usererror.Error("invalid timezone")
 	}
 	if values.LessonWindowHours != 4 && values.LessonWindowHours != 8 && values.LessonWindowHours != 12 && values.LessonWindowHours != 24 {
-		return validationError("recent lesson window must be 4, 8, 12, or 24 hours")
+		return usererror.Error("recent lesson window must be 4, 8, 12, or 24 hours")
 	}
 	if values.ExtraStudyLimit < 1 || values.ExtraStudyLimit > 100 {
-		return validationError("extra-study list size must be between 1 and 100")
+		return usererror.Error("extra-study list size must be between 1 and 100")
 	}
 	if values.RetryCount < 1 || values.RetryCount > 5 {
-		return validationError("answer attempts must be between 1 and 5")
+		return usererror.Error("answer attempts must be between 1 and 5")
 	}
 	if values.ReviewMode != "typed" && values.ReviewMode != "self_grade" {
-		return validationError("review mode must be typed answers or self grading")
+		return usererror.Error("review mode must be typed answers or self grading")
 	}
 	if values.ReviewOrder != "stage_ascending" && values.ReviewOrder != "stage_descending" && values.ReviewOrder != "random" {
-		return validationError("review order is invalid")
+		return usererror.Error("review order is invalid")
 	}
 	if values.ReviewCardOrder != "together" && values.ReviewCardOrder != "spaced" {
-		return validationError("review card order must be together or spaced")
+		return usererror.Error("review card order must be together or spaced")
 	}
 	if values.LeechFailureCount < 1 || values.LeechFailureCount > 100 {
-		return validationError("leech failure count must be between 1 and 100")
+		return usererror.Error("leech failure count must be between 1 and 100")
 	}
 	if values.LeechSuspendCount < 1 || values.LeechSuspendCount > 100 {
-		return validationError("leech suspension count must be between 1 and 100")
+		return usererror.Error("leech suspension count must be between 1 and 100")
 	}
 	if values.LeechRecoveryStreak < 1 || values.LeechRecoveryStreak > 100 {
-		return validationError("leech recovery streak must be between 1 and 100")
+		return usererror.Error("leech recovery streak must be between 1 and 100")
 	}
 	if values.Theme != "system" && values.Theme != "light" && values.Theme != "dark" {
-		return validationError("theme must be system, light, or dark")
+		return usererror.Error("theme must be system, light, or dark")
 	}
 	result, err := s.db.ExecContext(ctx, `
 		UPDATE user_settings

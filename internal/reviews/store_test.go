@@ -618,7 +618,7 @@ func TestRootedSuccessBecomesEvergreen(t *testing.T) {
 	if resultDue.Valid {
 		t.Fatalf("review result due date = %v, want NULL", resultDue)
 	}
-	dueCount, err := store.DueCount(ctx)
+	dueCount, err := store.DueCount(ctx, time.Now())
 	if err != nil {
 		t.Fatal(err)
 	}

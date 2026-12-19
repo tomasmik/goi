@@ -3,17 +3,14 @@ package devdata
 import (
 	"bytes"
 	"context"
-	"crypto/sha256"
 	"database/sql"
 	"encoding/binary"
-	"encoding/hex"
 	"fmt"
 	"image"
 	"image/color"
 	"image/draw"
 	"image/png"
 	"math"
-	"strconv"
 	"time"
 
 	"github.com/tomasmik/goi/internal/examples"
@@ -226,6 +223,10 @@ func insertQACapture(ctx context.Context, tx *sql.Tx, sequence int, createdAt ti
 		return 0, fmt.Errorf("QA capture %q has invalid status %q", input.expression, input.status)
 	}
 	nonce := fmt.Sprintf("%032x", sequence)
+	hash, err := mining.RequestHash(input.createInput(nonce))
+	if err != nil {
+		return 0, fmt.Errorf("hash QA mining capture %q: %w", input.expression, err)
+	}
 	result, err := tx.ExecContext(ctx, `
 		INSERT INTO mining_captures (
 			raw_text, expression, normalized_expression, context_text,
@@ -234,7 +235,7 @@ func insertQACapture(ctx context.Context, tx *sql.Tx, sequence int, createdAt ti
 		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		input.rawText, input.expression, textnorm.Normalize(input.expression), input.contextText,
 		string(input.sourceKind), input.sourceTitle, input.sourceURL, input.sourcePositionMS,
-		input.suggestedEntrySequence, nonce, qaCaptureRequestHash(input), createdAt.Unix())
+		input.suggestedEntrySequence, nonce, hash, createdAt.Unix())
 	if err != nil {
 		return 0, fmt.Errorf("insert QA mining capture %q: %w", input.expression, err)
 	}
@@ -261,32 +262,18 @@ func insertQACapture(ctx context.Context, tx *sql.Tx, sequence int, createdAt ti
 	return id, nil
 }
 
-func qaCaptureRequestHash(input qaCaptureInput) string {
-	fields := []string{
-		input.rawText,
-		input.expression,
-		input.contextText,
-		string(input.sourceKind),
-		input.sourceTitle,
-		input.sourceURL,
+func (input qaCaptureInput) createInput(nonce string) mining.CreateInput {
+	return mining.CreateInput{
+		RawText:                input.rawText,
+		Expression:             input.expression,
+		ContextText:            input.contextText,
+		SourceKind:             input.sourceKind,
+		SourceTitle:            input.sourceTitle,
+		SourceURL:              input.sourceURL,
+		SourcePositionMS:       input.sourcePositionMS,
+		SuggestedEntrySequence: input.suggestedEntrySequence,
+		CaptureNonce:           nonce,
 	}
-	if input.sourcePositionMS == nil {
-		fields = append(fields, "-")
-	} else {
-		fields = append(fields, strconv.FormatInt(*input.sourcePositionMS, 10))
-	}
-	if input.suggestedEntrySequence == nil {
-		fields = append(fields, "-")
-	} else {
-		fields = append(fields, strconv.FormatInt(*input.suggestedEntrySequence, 10))
-	}
-	hash := sha256.New()
-	for _, field := range fields {
-		hash.Write([]byte(strconv.Itoa(len(field))))
-		hash.Write([]byte{':'})
-		hash.Write([]byte(field))
-	}
-	return hex.EncodeToString(hash.Sum(nil))
 }
 
 func qaVocabularyID(ids map[string]int64, expression string) (int64, error) {

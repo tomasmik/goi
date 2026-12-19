@@ -138,19 +138,9 @@ func (c *cache) importCSV(ctx context.Context, reader io.Reader, source SourceSt
 		return source, errors.New("invalid Jiten corpus")
 	}
 	limited := &io.LimitedReader{R: reader, N: maxCSVBytes + 1}
-	buffer := bufio.NewReader(limited)
-	if prefix, _ := buffer.Peek(3); string(prefix) == "\xef\xbb\xbf" {
-		_, _ = buffer.Discard(3)
-	}
-	parser := csv.NewReader(buffer)
-	parser.FieldsPerRecord = 3
-	parser.ReuseRecord = true
-	header, err := parser.Read()
+	parser, err := openRankCSV(limited)
 	if err != nil {
-		return source, fmt.Errorf("read Jiten CSV header: %w", err)
-	}
-	if len(header) != 3 || header[0] != "Word" || header[1] != "Form" || header[2] != "Rank" {
-		return source, errors.New("invalid Jiten CSV header: expected Word,Form,Rank")
+		return source, err
 	}
 	tx, err := c.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -189,14 +179,9 @@ func (c *cache) importCSV(ctx context.Context, reader io.Reader, source SourceSt
 		if record > maxRecords {
 			return source, errors.New("Jiten CSV exceeds record limit")
 		}
-		if !utf8.ValidString(row[0]) || !utf8.ValidString(row[1]) ||
-			utf8.RuneCountInString(row[0]) > maxWordRunes || utf8.RuneCountInString(row[1]) > maxWordRunes {
-			return source, fmt.Errorf("Jiten %s CSV record %d: invalid word or reading", source.Corpus, record)
-		}
-		written, reading := textnorm.Normalize(row[0]), textnorm.Reading(row[1])
-		rank, err := strconv.ParseInt(row[2], 10, 32)
-		if err != nil || rank <= 0 || written == "" || reading == "" {
-			return source, fmt.Errorf("Jiten %s CSV record %d: expected word, reading, and positive integer rank", source.Corpus, record)
+		written, reading, rank, err := parseRankRecord(row)
+		if err != nil {
+			return source, fmt.Errorf("Jiten %s CSV record %d: %w", source.Corpus, record, err)
 		}
 		// Identical forms can belong to several entries; their order in the export is not significant.
 		if _, err := statement.ExecContext(ctx, source.Corpus, written, reading, rank); err != nil {
@@ -217,6 +202,37 @@ func (c *cache) importCSV(ctx context.Context, reader io.Reader, source SourceSt
 	}
 	source.Available = true
 	return source, nil
+}
+
+func openRankCSV(reader io.Reader) (*csv.Reader, error) {
+	buffer := bufio.NewReader(reader)
+	if prefix, _ := buffer.Peek(3); string(prefix) == "\xef\xbb\xbf" {
+		_, _ = buffer.Discard(3)
+	}
+	parser := csv.NewReader(buffer)
+	parser.FieldsPerRecord = 3
+	parser.ReuseRecord = true
+	header, err := parser.Read()
+	if err != nil {
+		return nil, fmt.Errorf("read Jiten CSV header: %w", err)
+	}
+	if header[0] != "Word" || header[1] != "Form" || header[2] != "Rank" {
+		return nil, errors.New("invalid Jiten CSV header: expected Word,Form,Rank")
+	}
+	return parser, nil
+}
+
+func parseRankRecord(row []string) (written, reading string, rank int64, err error) {
+	if !utf8.ValidString(row[0]) || !utf8.ValidString(row[1]) ||
+		utf8.RuneCountInString(row[0]) > maxWordRunes || utf8.RuneCountInString(row[1]) > maxWordRunes {
+		return "", "", 0, errors.New("invalid word or reading")
+	}
+	written, reading = textnorm.Normalize(row[0]), textnorm.Reading(row[1])
+	rank, err = strconv.ParseInt(row[2], 10, 32)
+	if err != nil || rank <= 0 || written == "" || reading == "" {
+		return "", "", 0, errors.New("expected word, reading, and positive integer rank")
+	}
+	return written, reading, rank, nil
 }
 
 func (c *cache) lookup(ctx context.Context, pairs []Pair) ([]Ranks, error) {

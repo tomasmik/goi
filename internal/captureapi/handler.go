@@ -1,17 +1,19 @@
 package captureapi
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"mime"
 	"mime/multipart"
 	"net"
 	"net/http"
-	"sort"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode/utf8"
@@ -116,21 +118,12 @@ func (h *Handler) translate(w http.ResponseWriter, r *http.Request) {
 	if !h.authorize(w, r) {
 		return
 	}
-	if h.translator == nil || !h.translator.TranslationAvailable() {
+	if !h.translator.TranslationAvailable() {
 		writeAPIError(w, http.StatusServiceUnavailable, "translation_unavailable", "translation is not configured")
 		return
 	}
-	mediaType, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
-	if err != nil || mediaType != "application/json" {
-		writeAPIError(w, http.StatusUnsupportedMediaType, "unsupported_media_type", "Content-Type must be application/json")
-		return
-	}
-	r.Body = http.MaxBytesReader(w, r.Body, 32<<10)
-	var input *translationRequest
-	decoder := json.NewDecoder(r.Body)
-	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(&input); err != nil || input == nil || rejectTrailingJSON(decoder) != nil {
-		writeAPIError(w, http.StatusBadRequest, "invalid_json", "request body must contain one valid JSON object")
+	var input translationRequest
+	if !decodeJSON(w, r, 32<<10, &input) {
 		return
 	}
 	input.Text = strings.TrimSpace(input.Text)
@@ -167,21 +160,16 @@ func (h *Handler) listKnown(w http.ResponseWriter, r *http.Request) {
 	if !h.authorize(w, r) {
 		return
 	}
-	if h.vocabulary == nil {
-		writeAPIError(w, http.StatusServiceUnavailable, "vocabulary_unavailable", "vocabulary is unavailable")
-		return
-	}
 	statuses, err := h.vocabulary.KnownExpressionStatuses(r.Context())
 	if err != nil {
 		internalweb.LogError(r, "could not list extension known vocabulary", err)
 		writeAPIError(w, http.StatusInternalServerError, "internal_error", "could not list known vocabulary")
 		return
 	}
-	expressions := make([]string, 0, len(statuses))
-	for expression := range statuses {
-		expressions = append(expressions, expression)
+	expressions := slices.Sorted(maps.Keys(statuses))
+	if expressions == nil {
+		expressions = []string{}
 	}
-	sort.Strings(expressions)
 	writeJSON(w, http.StatusOK, knownVocabularyResponse{Expressions: expressions})
 }
 
@@ -189,25 +177,10 @@ func (h *Handler) markKnown(w http.ResponseWriter, r *http.Request) {
 	if !h.authorize(w, r) {
 		return
 	}
-	if h.vocabulary == nil {
-		writeAPIError(w, http.StatusServiceUnavailable, "vocabulary_unavailable", "vocabulary is unavailable")
+	var input knownRequest
+	if !decodeJSON(w, r, 4<<10, &input) {
 		return
 	}
-	mediaType, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
-	if err != nil || mediaType != "application/json" {
-		writeAPIError(w, http.StatusUnsupportedMediaType, "unsupported_media_type", "Content-Type must be application/json")
-		return
-	}
-
-	r.Body = http.MaxBytesReader(w, r.Body, 4<<10)
-	var input *knownRequest
-	decoder := json.NewDecoder(r.Body)
-	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(&input); err != nil || input == nil || rejectTrailingJSON(decoder) != nil {
-		writeAPIError(w, http.StatusBadRequest, "invalid_json", "request body must contain one valid JSON object")
-		return
-	}
-
 	result, err := h.vocabulary.AddKnown(r.Context(), input.Expression)
 	if err != nil {
 		if errors.Is(err, vocabulary.ErrInvalidInput) {
@@ -242,50 +215,11 @@ func (h *Handler) create(w http.ResponseWriter, r *http.Request) {
 	if !h.authorize(w, r) {
 		return
 	}
-	mediaType, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
-	if err != nil || mediaType != "application/json" {
-		writeAPIError(w, http.StatusUnsupportedMediaType, "unsupported_media_type", "Content-Type must be application/json")
+	var input captureRequest
+	if !decodeJSON(w, r, captureBodyLimit, &input) {
 		return
 	}
-
-	var input *captureRequest
-	r.Body = http.MaxBytesReader(w, r.Body, captureBodyLimit)
-	decoder := json.NewDecoder(r.Body)
-	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(&input); err != nil {
-		var maxBytesError *http.MaxBytesError
-		if errors.As(err, &maxBytesError) {
-			writeAPIError(w, http.StatusRequestEntityTooLarge, "body_too_large", "request body exceeds 64 KiB")
-			return
-		}
-		writeAPIError(w, http.StatusBadRequest, "invalid_json", "request body must contain one valid JSON object")
-		return
-	}
-	if input == nil {
-		writeAPIError(w, http.StatusBadRequest, "invalid_json", "request body must contain one valid JSON object")
-		return
-	}
-	if err := rejectTrailingJSON(decoder); err != nil {
-		var maxBytesError *http.MaxBytesError
-		if errors.As(err, &maxBytesError) {
-			writeAPIError(w, http.StatusRequestEntityTooLarge, "body_too_large", "request body exceeds 64 KiB")
-			return
-		}
-		writeAPIError(w, http.StatusBadRequest, "invalid_json", "request body must contain one valid JSON object")
-		return
-	}
-
-	capture, replayed, err := h.captures.Create(r.Context(), mining.CreateInput{
-		RawText:                input.RawText,
-		Expression:             input.Expression,
-		ContextText:            input.ContextText,
-		SourceKind:             input.SourceKind,
-		SourceTitle:            input.SourceTitle,
-		SourceURL:              input.SourceURL,
-		SourcePositionMS:       input.SourcePositionMS,
-		SuggestedEntrySequence: input.SuggestedEntrySequence,
-		CaptureNonce:           input.CaptureNonce,
-	})
+	capture, replayed, err := h.captures.Create(r.Context(), mining.CreateInput(input))
 	if err != nil {
 		switch {
 		case errors.Is(err, mining.ErrInvalidInput):
@@ -310,7 +244,7 @@ func (h *Handler) create(w http.ResponseWriter, r *http.Request) {
 		Revision:  capture.Revision,
 		Status:    capture.Status,
 		Replayed:  replayed,
-		ReviewURL: "/mining/captures/" + strconv.FormatInt(capture.ID, 10),
+		ReviewURL: fmt.Sprintf("/mining/captures/%d", capture.ID),
 	})
 }
 
@@ -359,14 +293,14 @@ func (h *Handler) attachCaptureMedia(w http.ResponseWriter, r *http.Request) {
 }
 
 func readCaptureMedia(r *http.Request) (string, int64, mining.CaptureMediaInput, error) {
+	var nonce string
+	var revision int64
+	var input mining.CaptureMediaInput
 	mediaType, parameters, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
 	if err != nil || mediaType != "multipart/form-data" || parameters["boundary"] == "" {
-		return "", 0, mining.CaptureMediaInput{}, errCaptureMediaType
+		return "", 0, input, errCaptureMediaType
 	}
 	reader := multipart.NewReader(r.Body, parameters["boundary"])
-	var nonce string
-	var expectedRevision int64
-	var input mining.CaptureMediaInput
 	seen := make(map[string]bool, 4)
 	for {
 		part, err := reader.NextPart()
@@ -374,91 +308,98 @@ func readCaptureMedia(r *http.Request) (string, int64, mining.CaptureMediaInput,
 			break
 		}
 		if err != nil {
-			return "", 0, mining.CaptureMediaInput{}, fmt.Errorf("read multipart request: %w", err)
+			return "", 0, input, fmt.Errorf("read multipart request: %w", err)
 		}
 		name := part.FormName()
 		if name == "" || seen[name] {
 			part.Close()
-			return "", 0, mining.CaptureMediaInput{}, errors.New("media fields must be named and appear once")
+			return "", 0, input, errors.New("media fields must be named and appear once")
 		}
 		seen[name] = true
-		switch name {
-		case "capture_nonce":
-			if part.FileName() != "" {
-				part.Close()
-				return "", 0, mining.CaptureMediaInput{}, errors.New("capture_nonce must be a text field")
-			}
-			value, err := io.ReadAll(io.LimitReader(part, 65))
-			part.Close()
-			if err != nil {
-				return "", 0, mining.CaptureMediaInput{}, fmt.Errorf("read capture nonce: %w", err)
-			}
-			if len(value) > 64 {
-				return "", 0, mining.CaptureMediaInput{}, errors.New("capture nonce is invalid")
-			}
-			nonce = strings.TrimSpace(string(value))
-		case "expected_revision":
-			if part.FileName() != "" {
-				part.Close()
-				return "", 0, mining.CaptureMediaInput{}, errors.New("expected_revision must be a text field")
-			}
-			value, err := io.ReadAll(io.LimitReader(part, 21))
-			part.Close()
-			if err != nil {
-				return "", 0, mining.CaptureMediaInput{}, fmt.Errorf("read expected revision: %w", err)
-			}
-			if len(value) > 20 {
-				return "", 0, mining.CaptureMediaInput{}, errors.New("expected revision is invalid")
-			}
-			expectedRevision, err = strconv.ParseInt(strings.TrimSpace(string(value)), 10, 64)
-			if err != nil || expectedRevision <= 0 {
-				return "", 0, mining.CaptureMediaInput{}, errors.New("expected revision is invalid")
-			}
-		case "sentence_audio", "video_frame":
-			filename := part.FileName()
-			if filename == "" {
-				part.Close()
-				return "", 0, mining.CaptureMediaInput{}, fmt.Errorf("%s must be a file", name)
-			}
-			content, err := io.ReadAll(io.LimitReader(part, media.MaxUploadBytes+1))
-			part.Close()
-			if err != nil {
-				return "", 0, mining.CaptureMediaInput{}, fmt.Errorf("read %s: %w", name, err)
-			}
-			if int64(len(content)) > media.MaxUploadBytes {
-				return "", 0, mining.CaptureMediaInput{}, errCaptureMediaTooLarge
-			}
-			kind := media.KindAudio
-			if name == "video_frame" {
-				kind = media.KindImage
-			}
-			upload, err := media.Prepare(kind, filename, content)
-			if err != nil {
-				if message, ok := internalweb.UserErrorMessage(err); ok {
-					return "", 0, mining.CaptureMediaInput{}, errors.New(message)
-				}
-				return "", 0, mining.CaptureMediaInput{}, fmt.Errorf("validate %s: %w", name, err)
-			}
-			if name == "sentence_audio" {
-				input.SentenceAudio = &upload
-			} else {
-				input.VideoFrame = &upload
-			}
-		default:
-			part.Close()
-			return "", 0, mining.CaptureMediaInput{}, fmt.Errorf("unsupported media field %q", name)
+		err = readCaptureMediaPart(part, &nonce, &revision, &input)
+		part.Close()
+		if err != nil {
+			return "", 0, input, err
 		}
 	}
 	if nonce == "" {
-		return "", 0, mining.CaptureMediaInput{}, errors.New("capture_nonce is required")
+		return "", 0, input, errors.New("capture_nonce is required")
 	}
-	if expectedRevision == 0 {
-		return "", 0, mining.CaptureMediaInput{}, errors.New("expected_revision is required")
+	if revision == 0 {
+		return "", 0, input, errors.New("expected_revision is required")
 	}
 	if input.SentenceAudio == nil && input.VideoFrame == nil {
-		return "", 0, mining.CaptureMediaInput{}, errors.New("at least one media file is required")
+		return "", 0, input, errors.New("at least one media file is required")
 	}
-	return nonce, expectedRevision, input, nil
+	return nonce, revision, input, nil
+}
+
+func readCaptureMediaPart(part *multipart.Part, nonce *string, revision *int64, input *mining.CaptureMediaInput) error {
+	switch name := part.FormName(); name {
+	case "capture_nonce":
+		value, err := readTextPart(part, 64)
+		if err != nil {
+			return err
+		}
+		*nonce = value
+	case "expected_revision":
+		value, err := readTextPart(part, 20)
+		if err != nil {
+			return err
+		}
+		*revision, err = strconv.ParseInt(value, 10, 64)
+		if err != nil || *revision <= 0 {
+			return errors.New("expected revision is invalid")
+		}
+	case "sentence_audio":
+		upload, err := readFilePart(part, media.KindAudio)
+		input.SentenceAudio = upload
+		return err
+	case "video_frame":
+		upload, err := readFilePart(part, media.KindImage)
+		input.VideoFrame = upload
+		return err
+	default:
+		return fmt.Errorf("unsupported media field %q", name)
+	}
+	return nil
+}
+
+func readTextPart(part *multipart.Part, maxBytes int64) (string, error) {
+	name := part.FormName()
+	if part.FileName() != "" {
+		return "", fmt.Errorf("%s must be a text field", name)
+	}
+	value, err := io.ReadAll(io.LimitReader(part, maxBytes+1))
+	if err != nil {
+		return "", fmt.Errorf("read %s: %w", name, err)
+	}
+	if int64(len(value)) > maxBytes {
+		return "", fmt.Errorf("%s is invalid", name)
+	}
+	return strings.TrimSpace(string(value)), nil
+}
+
+func readFilePart(part *multipart.Part, kind media.Kind) (*media.Upload, error) {
+	name := part.FormName()
+	if part.FileName() == "" {
+		return nil, fmt.Errorf("%s must be a file", name)
+	}
+	content, err := io.ReadAll(io.LimitReader(part, media.MaxUploadBytes+1))
+	if err != nil {
+		return nil, fmt.Errorf("read %s: %w", name, err)
+	}
+	if int64(len(content)) > media.MaxUploadBytes {
+		return nil, errCaptureMediaTooLarge
+	}
+	upload, err := media.Prepare(kind, part.FileName(), content)
+	if err != nil {
+		if message, ok := internalweb.UserErrorMessage(err); ok {
+			return nil, errors.New(message)
+		}
+		return nil, fmt.Errorf("validate %s: %w", name, err)
+	}
+	return &upload, nil
 }
 
 func (h *Handler) authorize(w http.ResponseWriter, r *http.Request) bool {
@@ -494,16 +435,40 @@ func (h *Handler) authorize(w http.ResponseWriter, r *http.Request) bool {
 	return true
 }
 
-func rejectTrailingJSON(decoder *json.Decoder) error {
-	var trailing any
-	err := decoder.Decode(&trailing)
-	if errors.Is(err, io.EOF) {
-		return nil
+func decodeJSON(w http.ResponseWriter, r *http.Request, limit int64, destination any) bool {
+	mediaType, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
+	if err != nil || mediaType != "application/json" {
+		writeAPIError(w, http.StatusUnsupportedMediaType, "unsupported_media_type", "Content-Type must be application/json")
+		return false
 	}
-	if err == nil {
-		return errors.New("multiple JSON values")
+	err = decodeOneObject(http.MaxBytesReader(w, r.Body, limit), destination)
+	var tooLarge *http.MaxBytesError
+	if errors.As(err, &tooLarge) {
+		writeAPIError(w, http.StatusRequestEntityTooLarge, "body_too_large", fmt.Sprintf("request body exceeds %d KiB", limit>>10))
+		return false
 	}
-	return err
+	if err != nil {
+		writeAPIError(w, http.StatusBadRequest, "invalid_json", "request body must contain one valid JSON object")
+		return false
+	}
+	return true
+}
+
+func decodeOneObject(body io.Reader, destination any) error {
+	decoder := json.NewDecoder(body)
+	var object json.RawMessage
+	if err := decoder.Decode(&object); err != nil {
+		return err
+	}
+	if err := decoder.Decode(new(json.RawMessage)); !errors.Is(err, io.EOF) {
+		return errors.Join(errors.New("body must contain one JSON value"), err)
+	}
+	if object[0] != '{' {
+		return errors.New("body must be a JSON object")
+	}
+	strict := json.NewDecoder(bytes.NewReader(object))
+	strict.DisallowUnknownFields()
+	return strict.Decode(destination)
 }
 
 func remoteAllowsPlainHTTP(remoteAddress string) bool {

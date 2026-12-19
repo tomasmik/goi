@@ -185,7 +185,7 @@ func (h *Handler) downloadLocal(w http.ResponseWriter, r *http.Request) {
 	name := chi.URLParam(r, "name")
 	path, err := LocalPath(h.backupDir, name)
 	if err != nil {
-		h.renderer.NotFound(w, internalweb.NotFoundPage{
+		h.renderer.NotFound(w, internalweb.MessagePage{
 			Title: "Backup not found", Heading: "Backup not found",
 			Message: "This local backup is no longer available.", ReturnURL: "/settings/backups", ReturnLabel: "Back to backups",
 		})
@@ -209,24 +209,10 @@ func (h *Handler) downloadLocal(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) restoreUpload(w http.ResponseWriter, r *http.Request) {
-	if r.ContentLength > RestoreUploadRequestLimit {
-		h.render(w, r, http.StatusRequestEntityTooLarge, "The backup upload is too large or invalid.")
+	if !h.parseUpload(w, r, RestoreUploadRequestLimit, 8<<20, "The backup upload is too large or invalid.") {
 		return
 	}
-	r.Body = http.MaxBytesReader(w, r.Body, RestoreUploadRequestLimit)
-	parseErr := r.ParseMultipartForm(8 << 20)
-	if r.MultipartForm != nil {
-		defer r.MultipartForm.RemoveAll()
-	}
-	if parseErr != nil {
-		status := http.StatusBadRequest
-		var maxBytesError *http.MaxBytesError
-		if errors.As(parseErr, &maxBytesError) {
-			status = http.StatusRequestEntityTooLarge
-		}
-		h.render(w, r, status, "The backup upload is too large or invalid.")
-		return
-	}
+	defer r.MultipartForm.RemoveAll()
 	file, header, err := r.FormFile("backup")
 	if err != nil {
 		h.render(w, r, http.StatusUnprocessableEntity, "Choose a Goi backup file.")
@@ -245,29 +231,26 @@ func (h *Handler) restoreUpload(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) restoreGoogle(w http.ResponseWriter, r *http.Request) {
-	if !h.parseForm(w, r) {
-		return
-	}
-	if r.PostForm.Get("confirmed") != "1" {
-		h.render(w, r, http.StatusUnprocessableEntity, "Confirm the Google Drive restore before continuing.")
-		return
-	}
-	if err := h.service.QueueDriveRestore(r.Context(), chi.URLParam(r, "id")); err != nil {
-		h.render(w, r, http.StatusUnprocessableEntity, "Could not queue restore: "+err.Error())
-		return
-	}
-	h.redirect(w, r, "restore_pending")
+	h.queueRestore(w, r, "Confirm the Google Drive restore before continuing.", func(ctx context.Context) error {
+		return h.service.QueueDriveRestore(ctx, chi.URLParam(r, "id"))
+	})
 }
 
 func (h *Handler) restoreLocal(w http.ResponseWriter, r *http.Request) {
+	h.queueRestore(w, r, "Confirm the local restore before continuing.", func(ctx context.Context) error {
+		return h.service.QueueLocalRestore(ctx, chi.URLParam(r, "name"))
+	})
+}
+
+func (h *Handler) queueRestore(w http.ResponseWriter, r *http.Request, unconfirmed string, queue func(context.Context) error) {
 	if !h.parseForm(w, r) {
 		return
 	}
 	if r.PostForm.Get("confirmed") != "1" {
-		h.render(w, r, http.StatusUnprocessableEntity, "Confirm the local restore before continuing.")
+		h.render(w, r, http.StatusUnprocessableEntity, unconfirmed)
 		return
 	}
-	if err := h.service.QueueLocalRestore(r.Context(), chi.URLParam(r, "name")); err != nil {
+	if err := queue(r.Context()); err != nil {
 		h.render(w, r, http.StatusUnprocessableEntity, "Could not queue restore: "+err.Error())
 		return
 	}
@@ -344,24 +327,10 @@ func (h *Handler) saveGoogleClient(w http.ResponseWriter, r *http.Request) {
 		h.render(w, r, http.StatusUnprocessableEntity, "Google Drive setup is not available.")
 		return
 	}
-	if r.ContentLength > DriveClientUploadLimit {
-		h.render(w, r, http.StatusRequestEntityTooLarge, "The Google OAuth client file is too large or invalid.")
+	if !h.parseUpload(w, r, DriveClientUploadLimit, 64<<10, "The Google OAuth client file is too large or invalid.") {
 		return
 	}
-	r.Body = http.MaxBytesReader(w, r.Body, DriveClientUploadLimit)
-	parseErr := r.ParseMultipartForm(64 << 10)
-	if r.MultipartForm != nil {
-		defer r.MultipartForm.RemoveAll()
-	}
-	if parseErr != nil {
-		status := http.StatusBadRequest
-		var maxBytesError *http.MaxBytesError
-		if errors.As(parseErr, &maxBytesError) {
-			status = http.StatusRequestEntityTooLarge
-		}
-		h.render(w, r, status, "The Google OAuth client file is too large or invalid.")
-		return
-	}
+	defer r.MultipartForm.RemoveAll()
 	file, header, err := r.FormFile("client")
 	if err != nil {
 		h.render(w, r, http.StatusUnprocessableEntity, "Choose the OAuth client JSON downloaded from Google.")
@@ -461,6 +430,30 @@ func (h *Handler) parseForm(w http.ResponseWriter, r *http.Request) bool {
 		return false
 	}
 	return true
+}
+
+// parseUpload leaves r.MultipartForm set when it returns true; the caller
+// removes its temporary files.
+func (h *Handler) parseUpload(w http.ResponseWriter, r *http.Request, limit, memory int64, invalid string) bool {
+	if r.ContentLength > limit {
+		h.render(w, r, http.StatusRequestEntityTooLarge, invalid)
+		return false
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, limit)
+	err := r.ParseMultipartForm(memory)
+	if err == nil {
+		return true
+	}
+	if r.MultipartForm != nil {
+		r.MultipartForm.RemoveAll()
+	}
+	status := http.StatusBadRequest
+	var maxBytesError *http.MaxBytesError
+	if errors.As(err, &maxBytesError) {
+		status = http.StatusRequestEntityTooLarge
+	}
+	h.render(w, r, status, invalid)
+	return false
 }
 
 func (h *Handler) redirect(w http.ResponseWriter, r *http.Request, result string) {
