@@ -49,6 +49,9 @@ export function reviewCorrectionKeyboardAction(event) {
   if (event.key === "m") {
     return "mark-correct";
   }
+  if (event.key === "z") {
+    return "undo";
+  }
   return "";
 }
 
@@ -86,8 +89,8 @@ export function selfGradeKeyboardAction(event, revealed) {
   ) {
     return "";
   }
-  if (!revealed && (event.key === " " || event.key === "Spacebar")) {
-    return "reveal";
+  if (event.key === " " || event.key === "Spacebar" || event.key === "Enter") {
+    return revealed ? "good" : "reveal";
   }
   if (revealed && event.key === "1") {
     return "again";
@@ -336,14 +339,22 @@ function handleSelfGradeKey(event) {
   }
 
   const target = event.target;
+  const activationKey = event.key === " " || event.key === "Spacebar" || event.key === "Enter";
   const interactiveTarget =
     target instanceof Element &&
-    Boolean(target.closest("input, textarea, select, audio, video, [contenteditable='true']"));
+    Boolean(
+      target.closest("input, textarea, select, audio, video, [contenteditable='true']") ||
+        (activationKey && target.closest("a, button, summary") && !revealForm?.contains(target))
+    );
   if (interactiveTarget) {
     return false;
   }
 
   const action = selfGradeKeyboardAction(event, selfGrade instanceof HTMLElement);
+  if (action && performance.now() < reviewConfirmationReadyAt) {
+    event.preventDefault();
+    return true;
+  }
   if (action === "reveal" && revealForm instanceof HTMLFormElement) {
     event.preventDefault();
     revealForm.requestSubmit();

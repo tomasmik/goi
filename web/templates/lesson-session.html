@@ -118,7 +118,7 @@
         </button>
       </form>
       {{else}}
-      <form method="post" action="/lessons/session/{{.Session.ID}}/review">
+      <form method="post" action="/lessons/session/{{.Session.ID}}/review" data-lesson-direction="next">
         <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
         <button class="button lesson-nav-button" type="submit">Finish and review<span class="ui-icon icon-arrow-right" aria-hidden="true"></span></button>
       </form>

@@ -35,6 +35,7 @@ test("maps correction keys to review recovery actions", () => {
   assert.equal(reviewCorrectionKeyboardAction({ key: "e" }), "details");
   assert.equal(reviewCorrectionKeyboardAction({ key: "s" }), "synonym");
   assert.equal(reviewCorrectionKeyboardAction({ key: "m" }), "mark-correct");
+  assert.equal(reviewCorrectionKeyboardAction({ key: "z" }), "undo");
   assert.equal(reviewCorrectionKeyboardAction({ key: "Enter" }), "");
 });
 
@@ -79,7 +80,8 @@ test("maps self-grade keys before and after reveal", () => {
   assert.equal(selfGradeKeyboardAction({ key: "1" }, true), "again");
   assert.equal(selfGradeKeyboardAction({ key: "2" }, true), "good");
   assert.equal(selfGradeKeyboardAction({ key: "1" }, false), "");
-  assert.equal(selfGradeKeyboardAction({ key: " " }, true), "");
+  assert.equal(selfGradeKeyboardAction({ key: " " }, true), "good");
+  assert.equal(selfGradeKeyboardAction({ key: "Enter" }, true), "good");
 });
 
 test("ignores unsafe self-grade keys", () => {

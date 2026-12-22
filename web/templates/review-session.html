@@ -14,9 +14,9 @@
   {{else if .State.FormerLeech}}<span class="status status-leech-former">Previously difficult</span>{{end}}
   <div class="review-status-tools">
     {{if .State.UndoAvailable}}
-    <form method="post" action="/reviews/session/{{.State.ID}}/undo">
+    <form method="post" action="/reviews/session/{{.State.ID}}/undo" data-review-undo>
       <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
-      <button class="text-action" type="submit">Undo last</button>
+      <button class="text-action" type="submit" aria-keyshortcuts="Z">Undo last</button>
     </form>
     {{end}}
   </div>
@@ -215,11 +215,11 @@
   {{else if .State.Feedback}}
   {{template "review-subject" .}}
 
-  <section class="correction-panel">
+  <section class="correction-panel" data-review-confirmation>
     <div class="correction-heading" role="status">
       <span class="result-mark is-incorrect" aria-hidden="true"><span class="ui-icon icon-x"></span></span>
       <div>
-        <p class="study-kicker">Not quite</p>
+        <p class="study-kicker">{{if eq .State.AnswerMode "self_grade"}}Again{{else}}Not quite{{end}}</p>
         <h2>Correct answer</h2>
       </div>
     </div>
@@ -240,16 +240,14 @@
       {{template "review-correction-picture" .}}
       {{template "review-correction-example" .State.Example}}
     </div>
-    {{if .State.Attempts}}
-    <p class="review-keyboard-hint">{{if and (eq .State.PromptType "meaning") .State.RejectedAnswer}}<kbd>S</kbd> add meaning · {{end}}<kbd>M</kbd> mark correct</p>
-    {{end}}
+    <p class="review-keyboard-hint"><kbd>Enter</kbd> continue{{if and (eq .State.PromptType "meaning") .State.RejectedAnswer}} · <kbd>S</kbd> add meaning{{end}}{{if .State.Attempts}} · <kbd>M</kbd> mark correct{{end}}{{if .State.UndoAvailable}} · <kbd>Z</kbd> undo{{end}}</p>
     <div class="review-correction-actions">
-      <span class="review-answer-option-label">If your answer was valid</span>
+      <span class="review-answer-option-label">{{if eq .State.AnswerMode "self_grade"}}Pressed Again by mistake?{{else}}If your answer was valid{{end}}</span>
       {{template "review-add-synonym" .}}
       {{template "review-mark-correct" .}}
-      <form class="review-continue-action" method="post" action="/reviews/session/{{.State.ID}}/continue" data-review-action>
+      <form class="review-continue-action" method="post" action="/reviews/session/{{.State.ID}}/continue" data-review-confirm>
         <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
-        <button class="button" type="submit" autofocus>Continue<span class="ui-icon icon-arrow-right" aria-hidden="true"></span></button>
+        <button class="button" type="submit" autofocus aria-keyshortcuts="Enter">Continue<span class="ui-icon icon-arrow-right" aria-hidden="true"></span></button>
       </form>
     </div>
   </section>
@@ -268,16 +266,16 @@
         <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
         <input type="hidden" name="prompt_id" value="{{.State.PromptID}}">
         <input type="hidden" name="grade" value="again">
-        <button class="button button-secondary" type="submit" data-review-grade="again">Again</button>
+        <button class="button button-secondary" type="submit" data-review-grade="again" aria-keyshortcuts="1">Again</button>
       </form>
       <form method="post" action="/reviews/session/{{.State.ID}}/grade" data-review-action>
         <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
         <input type="hidden" name="prompt_id" value="{{.State.PromptID}}">
         <input type="hidden" name="grade" value="good">
-        <button class="button" type="submit" data-review-grade="good">Good</button>
+        <button class="button" type="submit" data-review-grade="good" aria-keyshortcuts="2 Space Enter">Good</button>
       </form>
     </div>
-    <p class="review-keyboard-hint"><kbd>1</kbd> Again · <kbd>2</kbd> Good</p>
+    <p class="review-keyboard-hint"><kbd>1</kbd> Again · <kbd>2</kbd> or <kbd>Space</kbd> Good{{if .State.UndoAvailable}} · <kbd>Z</kbd> undo{{end}}</p>
     <div class="correction-sections">
       {{if eq .State.PromptType "pronunciation"}}
       {{template "review-correction-reading" .}}
@@ -296,9 +294,9 @@
   <form class="review-reveal-form" method="post" action="/reviews/session/{{.State.ID}}/reveal" data-review-action data-review-reveal data-prime-feedback-audio>
     <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
     <input type="hidden" name="prompt_id" value="{{.State.PromptID}}">
-    <button class="button" type="submit" autofocus>Show answer</button>
+    <button class="button" type="submit" autofocus aria-keyshortcuts="Space Enter">Show answer</button>
   </form>
-  <p class="review-keyboard-hint review-keyboard-hint-centered"><kbd>Space</kbd> show answer</p>
+  <p class="review-keyboard-hint review-keyboard-hint-centered"><kbd>Space</kbd> show answer{{if .State.UndoAvailable}} · <kbd>Z</kbd> undo{{end}}</p>
   {{else}}
   {{template "review-subject" .}}
 
