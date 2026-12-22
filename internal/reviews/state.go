@@ -36,6 +36,7 @@ type State struct {
 	UndoAvailable   bool
 	AudioEnabled    bool
 	AnswerMode      string
+	ClearMode       bool
 	AutoAdvance     bool
 	AudioID         int64
 	PictureID       int64
@@ -106,10 +107,10 @@ func (s *Store) State(ctx context.Context, sessionID int64) (State, error) {
 
 func (s *Store) loadSessionSummary(ctx context.Context, sessionID int64, state *State) error {
 	if err := s.db.QueryRowContext(ctx, `
-		SELECT id, status, kind, COALESCE(lesson_session_id, 0), answer_mode
+		SELECT id, status, kind, COALESCE(lesson_session_id, 0), answer_mode, clear_mode
 		FROM review_sessions
 		WHERE id = ?`, sessionID).Scan(
-		&state.ID, &state.Status, &state.Kind, &state.LessonSessionID, &state.AnswerMode,
+		&state.ID, &state.Status, &state.Kind, &state.LessonSessionID, &state.AnswerMode, &state.ClearMode,
 	); err != nil {
 		return err
 	}

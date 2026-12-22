@@ -52,6 +52,12 @@ export function reviewCorrectionKeyboardAction(event) {
   if (event.key === "z") {
     return "undo";
   }
+  if (event.key === "l") {
+    return "lessons";
+  }
+  if (event.key === "r") {
+    return "reset";
+  }
   return "";
 }
 

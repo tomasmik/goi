@@ -12,6 +12,10 @@
 <div class="alert alert-error" role="alert">{{.Error}}</div>
 {{end}}
 
+{{if .ClearMode}}
+<div class="alert" role="status">Clear mode is on. Correct answers advance two stages. <a href="/settings/clear">Change</a></div>
+{{end}}
+
 {{if .Active}}
 <section class="review-launch">
   <div>

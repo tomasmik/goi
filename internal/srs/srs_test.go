@@ -111,3 +111,27 @@ func TestDueAt(t *testing.T) {
 		}
 	}
 }
+
+func TestNextClearReview(t *testing.T) {
+	base := time.Date(2026, time.January, 31, 12, 0, 0, 0, time.UTC)
+	tests := []struct {
+		name     string
+		stage    Stage
+		sixMonth bool
+		due      time.Time
+		want     Stage
+	}{
+		{name: "on time advances two stages", stage: StageTwo, due: base, want: StageFour},
+		{name: "late bonus wins when it goes further", stage: StageNew, due: base.AddDate(-1, 0, 0), want: StageSix},
+		{name: "one month word is retired", stage: StageSix, due: base, want: StageEvergreen},
+		{name: "one month word keeps its six month review", stage: StageSix, sixMonth: true, due: base, want: StageEight},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			stage, due := NextClearReview(tt.stage, tt.sixMonth, tt.due, base)
+			if stage != tt.want || !due.Equal(DueAt(tt.want, base)) {
+				t.Fatalf("got stage %d due %s, want stage %d", stage, due, tt.want)
+			}
+		})
+	}
+}

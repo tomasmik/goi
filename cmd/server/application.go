@@ -20,6 +20,7 @@ import (
 	"github.com/tomasmik/goi/internal/auth"
 	"github.com/tomasmik/goi/internal/backups"
 	"github.com/tomasmik/goi/internal/captureapi"
+	"github.com/tomasmik/goi/internal/clearing"
 	"github.com/tomasmik/goi/internal/config"
 	"github.com/tomasmik/goi/internal/coverage"
 	"github.com/tomasmik/goi/internal/dashboard"
@@ -283,6 +284,7 @@ func (app *application) registerRoutes(router chi.Router, cfg config.Config) {
 	lessons.NewHandler(app.lessons, app.reviews, app.renderer).Routes(router)
 	reviews.NewHandler(app.reviews, app.renderer).Routes(router)
 	settings.NewHandler(app.settings, app.renderer, app.dictionary, app.frequency, cfg.AuthEnabled).Routes(router)
+	clearing.NewHandler(app.vocabulary, app.reviews, app.renderer).Routes(router)
 	backups.NewHandler(app.backupStore, app.backupService, app.googleDrive, cfg.DataDir, app.renderer).Routes(router)
 	statistics.NewHandler(app.statistics, app.renderer).Routes(router)
 	appimports.NewHandler(app.anki, app.renderer).Routes(router)

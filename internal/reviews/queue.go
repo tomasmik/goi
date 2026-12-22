@@ -11,6 +11,33 @@ import (
 	"github.com/tomasmik/goi/internal/srs"
 )
 
+type failedItem struct {
+	id           int64
+	vocabularyID int64
+	position     int
+}
+
+func completeFailedItemTx(ctx context.Context, tx *sql.Tx, sessionID int64) (failedItem, error) {
+	var failed failedItem
+	err := tx.QueryRowContext(ctx, `
+		SELECT rsi.id, rsi.vocabulary_id, rsi.position
+		FROM review_session_items rsi
+		JOIN review_sessions rs ON rs.id = rsi.session_id
+		WHERE rsi.session_id = ? AND rsi.status = 'failed' AND rs.status = 'active'
+		ORDER BY rsi.position DESC
+		LIMIT 1`, sessionID).Scan(&failed.id, &failed.vocabularyID, &failed.position)
+	if errors.Is(err, sql.ErrNoRows) {
+		return failedItem{}, stateError("review session has no failed item ready to continue")
+	}
+	if err != nil {
+		return failedItem{}, fmt.Errorf("load failed review item: %w", err)
+	}
+	if _, err := tx.ExecContext(ctx, "UPDATE review_session_items SET status = 'completed' WHERE id = ?", failed.id); err != nil {
+		return failedItem{}, fmt.Errorf("complete failed review item: %w", err)
+	}
+	return failed, nil
+}
+
 func (s *Store) Continue(ctx context.Context, sessionID int64) error {
 	now := time.Now().UTC()
 	tx, err := s.db.BeginTx(ctx, nil)
@@ -18,35 +45,21 @@ func (s *Store) Continue(ctx context.Context, sessionID int64) error {
 		return fmt.Errorf("begin review continuation: %w", err)
 	}
 	defer tx.Rollback()
-	var failedID, vocabularyID int64
-	var failedPosition int
-	err = tx.QueryRowContext(ctx, `
-		SELECT rsi.id, rsi.vocabulary_id, rsi.position
-		FROM review_session_items rsi
-		JOIN review_sessions rs ON rs.id = rsi.session_id
-		WHERE rsi.session_id = ? AND rsi.status = 'failed' AND rs.status = 'active'
-		ORDER BY rsi.position DESC
-		LIMIT 1`, sessionID).Scan(&failedID, &vocabularyID, &failedPosition)
-	if errors.Is(err, sql.ErrNoRows) {
-		return stateError("review session has no failed item ready to continue")
-	}
+	failed, err := completeFailedItemTx(ctx, tx, sessionID)
 	if err != nil {
-		return fmt.Errorf("load failed review item: %w", err)
-	}
-	if _, err := tx.ExecContext(ctx, "UPDATE review_session_items SET status = 'completed' WHERE id = ?", failedID); err != nil {
-		return fmt.Errorf("complete failed review item: %w", err)
+		return err
 	}
 	var maximumPosition int
 	if err := tx.QueryRowContext(ctx, `SELECT COALESCE(MAX(position), -1) FROM review_session_items WHERE session_id = ?`, sessionID).Scan(&maximumPosition); err != nil {
 		return fmt.Errorf("find review queue end: %w", err)
 	}
-	target := max(min(failedPosition+5, maximumPosition+1), failedPosition+1)
+	target := max(min(failed.position+5, maximumPosition+1), failed.position+1)
 	if err := makeQueueRoomTx(ctx, tx, sessionID, target); err != nil {
 		return err
 	}
 	result, err := tx.ExecContext(ctx, `
 		INSERT INTO review_session_items (session_id, vocabulary_id, position, srs_applied, status)
-		VALUES (?, ?, ?, 0, 'pending')`, sessionID, vocabularyID, target)
+		VALUES (?, ?, ?, 0, 'pending')`, sessionID, failed.vocabularyID, target)
 	if err != nil {
 		return fmt.Errorf("insert review reinforcement: %w", err)
 	}
@@ -54,7 +67,7 @@ func (s *Store) Continue(ctx context.Context, sessionID int64) error {
 	if err != nil {
 		return fmt.Errorf("get reinforcement ID: %w", err)
 	}
-	if err := cloneReviewPromptsTx(ctx, tx, failedID, reinforcementID, false); err != nil {
+	if err := cloneReviewPromptsTx(ctx, tx, failed.id, reinforcementID, false); err != nil {
 		return err
 	}
 	if err := s.promoteNextTx(ctx, tx, sessionID, now); err != nil {
@@ -170,15 +183,17 @@ type srsChange struct {
 	stageBefore, stageAfter, dueBefore, dueAfter, lastReviewedBefore any
 }
 
-func applySRSTx(ctx context.Context, tx *sql.Tx, vocabularyID int64, success bool, now time.Time) (srsChange, error) {
+func applySRSTx(ctx context.Context, tx *sql.Tx, sessionID, vocabularyID int64, success bool, now time.Time) (srsChange, error) {
 	var stage, sixMonthReviewEnabled int
+	var clearMode bool
 	var due, lastReviewed sql.NullInt64
 	if err := tx.QueryRowContext(ctx, `
 		SELECT ss.stage, ss.due_at, ss.last_reviewed_at,
-		       COALESCE(us.six_month_review_enabled, 0)
+		       COALESCE(us.six_month_review_enabled, 0), rs.clear_mode
 		FROM srs_states ss
+		JOIN review_sessions rs ON rs.id = ?
 		LEFT JOIN user_settings us ON us.id = 1
-		WHERE ss.vocabulary_id = ?`, vocabularyID).Scan(&stage, &due, &lastReviewed, &sixMonthReviewEnabled); err != nil {
+		WHERE ss.vocabulary_id = ?`, sessionID, vocabularyID).Scan(&stage, &due, &lastReviewed, &sixMonthReviewEnabled, &clearMode); err != nil {
 		return srsChange{}, fmt.Errorf("load SRS state: %w", err)
 	}
 	var dueTime time.Time
@@ -186,6 +201,9 @@ func applySRSTx(ctx context.Context, tx *sql.Tx, vocabularyID int64, success boo
 		dueTime = time.Unix(due.Int64, 0)
 	}
 	nextStage, nextDue := srs.NextReview(srs.Stage(stage), success, sixMonthReviewEnabled == 1, dueTime, now)
+	if clearMode && success {
+		nextStage, nextDue = srs.NextClearReview(srs.Stage(stage), sixMonthReviewEnabled == 1, dueTime, now)
+	}
 	change := srsChange{
 		stageBefore:        stage,
 		stageAfter:         nextStage,
@@ -206,7 +224,7 @@ func (s *Store) finishItemTx(ctx context.Context, tx *sql.Tx, sessionID, itemID,
 	var change srsChange
 	if applySRS {
 		var err error
-		if change, err = applySRSTx(ctx, tx, vocabularyID, success, now); err != nil {
+		if change, err = applySRSTx(ctx, tx, sessionID, vocabularyID, success, now); err != nil {
 			return err
 		}
 	}

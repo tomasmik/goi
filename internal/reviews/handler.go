@@ -25,6 +25,7 @@ type LaunchPage struct {
 	Error     string
 	Due       int
 	Active    *State
+	ClearMode bool
 }
 
 type PracticePage struct {
@@ -76,6 +77,8 @@ func (h *Handler) Routes(r chi.Router) {
 	r.Post("/reviews/session/{id}/show-answer", h.showAnswer)
 	r.Post("/reviews/session/{id}/synonym", h.addSynonym)
 	r.Post("/reviews/session/{id}/continue", h.continueReview)
+	r.Post("/reviews/session/{id}/move-to-lessons", h.resolveFailed(h.store.MoveFailedToLessons, "could not move word to lessons"))
+	r.Post("/reviews/session/{id}/reset-progress", h.resolveFailed(h.store.ResetFailed, "could not reset word progress"))
 	r.Post("/reviews/session/{id}/pause", h.sessionAction(h.store.Pause, "could not pause review"))
 	r.Post("/reviews/session/{id}/resume", h.sessionAction(h.store.Resume, "could not resume review"))
 	r.Post("/reviews/session/{id}/undo", h.sessionAction(h.store.Undo, "could not undo review"))
@@ -164,12 +167,18 @@ func (h *Handler) renderLaunch(w http.ResponseWriter, r *http.Request, status in
 		}
 		active = &state
 	}
+	clearMode, err := h.store.ClearMode(r.Context())
+	if err != nil {
+		internalweb.InternalError(w, r, "could not load clear mode", err)
+		return
+	}
 	h.renderer.RenderStatus(w, status, "reviews.html", LaunchPage{
 		Title:     "Reviews",
 		CSRFToken: internalweb.CSRFToken(r),
 		Error:     message,
 		Due:       due,
 		Active:    active,
+		ClearMode: clearMode,
 	})
 }
 
@@ -525,6 +534,25 @@ func (h *Handler) continueReview(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	h.respondAfterReviewAction(w, r, sessionID, "", false)
+}
+
+func (h *Handler) resolveFailed(resolve func(context.Context, int64, int64) error, failure string) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		sessionID, ok := internalweb.PathID(r)
+		if !ok {
+			h.notFound(w)
+			return
+		}
+		promptID, ok := h.parsePromptID(w, r, sessionID)
+		if !ok {
+			return
+		}
+		if err := resolve(r.Context(), sessionID, promptID); err != nil {
+			h.writeStoreError(w, r, err, failure, sessionID)
+			return
+		}
+		h.respondAfterReviewAction(w, r, sessionID, "", false)
+	}
 }
 
 func (h *Handler) parseAnswer(w http.ResponseWriter, r *http.Request, sessionID int64) (int64, string, bool) {

@@ -1,7 +1,7 @@
 {{define "review-progress"}}
 <section class="study-status" aria-label="Review progress">
   <div class="study-status-copy">
-    <span class="study-kicker">{{if .State.LessonSessionID}}Lesson review{{else if eq .State.Kind "extra"}}Optional practice{{else}}Review{{end}}</span>
+    <span class="study-kicker">{{if .State.LessonSessionID}}Lesson review{{else if eq .State.Kind "extra"}}Optional practice{{else if .State.ClearMode}}Clear mode{{else}}Review{{end}}</span>
     <strong>{{.State.WordCompleted}} of {{.State.WordTotal}} words</strong>
     <span>
       {{.State.WordsRemaining}} remaining
@@ -96,6 +96,19 @@
 {{end}}
 {{end}}
 
+{{define "review-clear-choice"}}
+<form method="post" action="/reviews/session/{{.State.ID}}/move-to-lessons" data-review-action data-review-lessons>
+  <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
+  <input type="hidden" name="prompt_id" value="{{.State.PromptID}}">
+  <button class="button" type="submit" aria-keyshortcuts="L">Move to lessons</button>
+</form>
+<form method="post" action="/reviews/session/{{.State.ID}}/reset-progress" data-review-action data-review-reset>
+  <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
+  <input type="hidden" name="prompt_id" value="{{.State.PromptID}}">
+  <button class="button" type="submit" aria-keyshortcuts="R">Reset progress</button>
+</form>
+{{end}}
+
 {{define "review-expression"}}
 <div class="review-expression">
   <div class="review-expression-content">
@@ -168,13 +181,15 @@
           <input type="hidden" name="answer" value="{{.Confirmation.Answer}}">
           <button class="button" type="submit" autofocus aria-keyshortcuts="Enter">Continue<span class="ui-icon icon-arrow-right" aria-hidden="true"></span></button>
         </form>
+        {{else if and .State.Feedback .State.ClearMode}}
+        {{template "review-clear-choice" .}}
         {{else if .State.Feedback}}
         <form method="post" action="/reviews/session/{{.State.ID}}/continue" data-review-confirm>
           <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
           <button class="button" type="submit" autofocus aria-keyshortcuts="Enter">Continue<span class="ui-icon icon-arrow-right" aria-hidden="true"></span></button>
         </form>
         {{else}}
-        <form method="post" action="/reviews/session/{{.State.ID}}/accept-failure" data-review-confirm>
+        <form method="post" action="/reviews/session/{{.State.ID}}/{{if .State.ClearMode}}show-answer{{else}}accept-failure{{end}}" data-review-confirm>
           <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
           <input type="hidden" name="prompt_id" value="{{.Confirmation.PromptID}}">
           <button class="button" type="submit" autofocus aria-keyshortcuts="Enter">Continue as incorrect<span class="ui-icon icon-arrow-right" aria-hidden="true"></span></button>
@@ -182,7 +197,7 @@
         {{end}}
       </div>
     </div>
-    <p class="review-keyboard-hint"><kbd>Enter</kbd> continue{{if and (not .Confirmation.Correct) (not .State.Feedback)}} · <kbd>Esc</kbd> try again{{end}} · <kbd>E</kbd> answer details{{if and (eq .State.PromptType "meaning") .State.RejectedAnswer}} · <kbd>S</kbd> add meaning{{end}}{{if .State.Attempts}} · <kbd>M</kbd> mark correct{{end}}</p>
+    <p class="review-keyboard-hint">{{if and .State.Feedback .State.ClearMode}}<kbd>L</kbd> move to lessons · <kbd>R</kbd> reset progress{{else}}<kbd>Enter</kbd> continue{{end}}{{if and (not .Confirmation.Correct) (not .State.Feedback)}} · <kbd>Esc</kbd> try again{{end}} · <kbd>E</kbd> answer details{{if and (eq .State.PromptType "meaning") .State.RejectedAnswer}} · <kbd>S</kbd> add meaning{{end}}{{if .State.Attempts}} · <kbd>M</kbd> mark correct{{end}}</p>
     <details class="review-answer-details" data-review-details>
       <summary aria-keyshortcuts="E">{{if or .State.Feedback (not .Confirmation.Correct)}}Correct answer{{else}}Word details{{end}}</summary>
       <div class="review-answer-details-body">
@@ -240,15 +255,19 @@
       {{template "review-correction-picture" .}}
       {{template "review-correction-example" .State.Example}}
     </div>
-    <p class="review-keyboard-hint"><kbd>Enter</kbd> continue{{if and (eq .State.PromptType "meaning") .State.RejectedAnswer}} · <kbd>S</kbd> add meaning{{end}}{{if .State.Attempts}} · <kbd>M</kbd> mark correct{{end}}{{if .State.UndoAvailable}} · <kbd>Z</kbd> undo{{end}}</p>
+    <p class="review-keyboard-hint">{{if and .State.Feedback .State.ClearMode}}<kbd>L</kbd> move to lessons · <kbd>R</kbd> reset progress{{else}}<kbd>Enter</kbd> continue{{end}}{{if and (eq .State.PromptType "meaning") .State.RejectedAnswer}} · <kbd>S</kbd> add meaning{{end}}{{if .State.Attempts}} · <kbd>M</kbd> mark correct{{end}}{{if .State.UndoAvailable}} · <kbd>Z</kbd> undo{{end}}</p>
     <div class="review-correction-actions">
       <span class="review-answer-option-label">{{if eq .State.AnswerMode "self_grade"}}Pressed Again by mistake?{{else}}If your answer was valid{{end}}</span>
       {{template "review-add-synonym" .}}
       {{template "review-mark-correct" .}}
+      {{if .State.ClearMode}}
+      {{template "review-clear-choice" .}}
+      {{else}}
       <form class="review-continue-action" method="post" action="/reviews/session/{{.State.ID}}/continue" data-review-confirm>
         <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
         <button class="button" type="submit" autofocus aria-keyshortcuts="Enter">Continue<span class="ui-icon icon-arrow-right" aria-hidden="true"></span></button>
       </form>
+      {{end}}
     </div>
   </section>
   {{else if and (eq .State.AnswerMode "self_grade") .Revealed}}

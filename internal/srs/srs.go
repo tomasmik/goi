@@ -78,3 +78,10 @@ func NextReview(stage Stage, success, sixMonthReviewEnabled bool, due, from time
 	}
 	return next, DueAt(next, from)
 }
+
+func NextClearReview(stage Stage, sixMonthReviewEnabled bool, due, from time.Time) (Stage, time.Time) {
+	next, _ := NextReview(stage, true, sixMonthReviewEnabled, due, from)
+	twoStages := Advance(Advance(stage, true, sixMonthReviewEnabled), true, sixMonthReviewEnabled)
+	next = max(next, twoStages)
+	return next, DueAt(next, from)
+}

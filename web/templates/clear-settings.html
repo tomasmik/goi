@@ -1,0 +1,135 @@
+{{template "header" .}}
+<section class="page-heading">
+  <div>
+    <h1>Clear</h1>
+    <p class="lede">Cut down a backlog after a long break. These changes cannot be undone, so <a href="/settings/backups">make a backup</a> first.</p>
+  </div>
+</section>
+
+{{template "settings-navigation" "clear"}}
+
+{{if .Error}}
+<div class="alert alert-error" role="alert">{{.Error}}</div>
+{{end}}
+{{if .Notice}}
+<div class="alert alert-success" role="status">{{.Notice}}</div>
+{{end}}
+
+<section class="form-card" aria-labelledby="clear-mode-title">
+  <div>
+    <h2 id="clear-mode-title">Clear mode is {{if .ClearMode}}on{{else}}off{{end}}</h2>
+    <p class="muted">Correct answers advance two stages. When you miss a word, you choose to move it back to lessons or reset its progress, and it is not asked again in that session.</p>
+    <p class="help">Applies to reviews, not lessons or extra practice. Switching ends the review session in progress; words you have not finished stay due.</p>
+  </div>
+  <form method="post" action="/settings/clear/mode">
+    <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
+    <input type="hidden" name="enabled" value="{{if .ClearMode}}0{{else}}1{{end}}">
+    <button class="button{{if .ClearMode}} button-secondary{{end}}" type="submit">Turn {{if .ClearMode}}off{{else}}on{{end}} clear mode</button>
+  </form>
+</section>
+
+<section class="form-card" aria-labelledby="clear-spread-title">
+  <div>
+    <h2 id="clear-spread-title">Spread out due reviews</h2>
+    <p class="muted">{{.Due}} due now. Splits them evenly over the coming days, least known words first. Stages stay the same.</p>
+  </div>
+  {{if .Due}}
+  <form class="inline-form" method="post" action="/settings/clear/spread" data-confirm="Spread {{.Due}} due reviews over the coming days?">
+    <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
+    <label>
+      Spread over
+      <select name="days">
+        <option value="7">7 days</option>
+        <option value="14">14 days</option>
+        <option value="30">30 days</option>
+      </select>
+    </label>
+    <label class="destructive-confirmation" data-confirm-fallback>
+      <input type="checkbox" name="confirmed" value="1" required data-confirm-field>
+      Confirm
+    </label>
+    <div class="form-actions">
+      <button class="button button-secondary" type="submit">Spread reviews</button>
+    </div>
+  </form>
+  {{else}}
+  <p class="help">Nothing to clear.</p>
+  {{end}}
+</section>
+
+<section class="form-card" aria-labelledby="clear-reviews-title">
+  <div>
+    <h2 id="clear-reviews-title">Clear early reviews</h2>
+    <p class="muted">Clears every active word below the chosen stage, whether or not it is due. Suspended words are kept.</p>
+  </div>
+  <form class="inline-form" method="post" action="/settings/clear/reviews" data-confirm="Clear every word below the chosen stage? This cannot be undone.">
+    <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
+    <div class="form-grid">
+      <label>
+        Review interval shorter than
+        <select name="stage">
+          {{range .Stages}}
+          <option value="{{.Stage}}" {{if .Selected}}selected{{end}}>{{.Label}} ({{.Count}} word{{if ne .Count 1}}s{{end}})</option>
+          {{end}}
+        </select>
+      </label>
+      <label>
+        What to do with them
+        <select name="action">
+          <option value="reset">Move back to lessons</option>
+          <option value="delete">Delete permanently</option>
+        </select>
+      </label>
+    </div>
+    <label class="destructive-confirmation" data-confirm-fallback>
+      <input type="checkbox" name="confirmed" value="1" required data-confirm-field>
+      Confirm
+    </label>
+    <div class="form-actions">
+      <button class="button button-danger" type="submit">Clear reviews</button>
+    </div>
+  </form>
+</section>
+
+<section class="form-card" aria-labelledby="clear-difficult-title">
+  <div>
+    <h2 id="clear-difficult-title">Relearn difficult words</h2>
+    <p class="muted">{{.Difficult}} difficult word{{if ne .Difficult 1}}s{{end}}. Moves them back to lessons and clears their progress.</p>
+  </div>
+  {{if .Difficult}}
+  <form class="inline-form" method="post" action="/settings/clear/difficult" data-confirm="Move {{.Difficult}} difficult words back to lessons? Their progress will be lost.">
+    <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
+    <label class="destructive-confirmation" data-confirm-fallback>
+      <input type="checkbox" name="confirmed" value="1" required data-confirm-field>
+      Confirm
+    </label>
+    <div class="form-actions">
+      <button class="button button-danger" type="submit">Move to lessons</button>
+    </div>
+  </form>
+  {{else}}
+  <p class="help">Nothing to clear.</p>
+  {{end}}
+</section>
+
+<section class="form-card" aria-labelledby="clear-lessons-title">
+  <div>
+    <h2 id="clear-lessons-title">Delete unlearned lessons</h2>
+    <p class="muted">{{.NotStarted}} word{{if ne .NotStarted 1}}s{{end}} not started. Permanently deletes them with their examples and accepted captures. Ends a lesson in progress. Words known elsewhere are kept.</p>
+  </div>
+  {{if .NotStarted}}
+  <form class="inline-form" method="post" action="/settings/clear/lessons" data-confirm="Permanently delete {{.NotStarted}} words you have not learned yet? This cannot be undone.">
+    <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
+    <label class="destructive-confirmation" data-confirm-fallback>
+      <input type="checkbox" name="confirmed" value="1" required data-confirm-field>
+      Confirm
+    </label>
+    <div class="form-actions">
+      <button class="button button-danger" type="submit">Delete lessons</button>
+    </div>
+  </form>
+  {{else}}
+  <p class="help">Nothing to clear.</p>
+  {{end}}
+</section>
+{{template "footer" .}}

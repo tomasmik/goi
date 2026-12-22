@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/tomasmik/goi/internal/media"
+	"github.com/tomasmik/goi/internal/progress"
 	"github.com/tomasmik/goi/internal/usererror"
 )
 
@@ -183,7 +184,7 @@ func markKnownElsewhere(ctx context.Context, tx *sql.Tx, id int64, state lifecyc
 	if _, err := tx.ExecContext(ctx, "DELETE FROM srs_states WHERE vocabulary_id = ?", id); err != nil {
 		return fmt.Errorf("clear known vocabulary review state: %w", err)
 	}
-	return resetLeechStateTx(ctx, tx, id, now)
+	return progress.ResetLeechInTx(ctx, tx, id, now)
 }
 
 // inconsistency reports a status that disagrees with the SRS state.
@@ -270,16 +271,7 @@ func resetProgress(ctx context.Context, tx *sql.Tx, id int64, state lifecycleSta
 	if state.status == "unlearned" {
 		return errors.New("unlearned vocabulary unexpectedly has an SRS state")
 	}
-	if _, err := tx.ExecContext(ctx, `
-		UPDATE vocabulary
-		SET status = 'unlearned', lesson_completed_at = NULL, updated_at = ?
-		WHERE id = ?`, now, id); err != nil {
-		return fmt.Errorf("reset vocabulary status: %w", err)
-	}
-	if _, err := tx.ExecContext(ctx, "DELETE FROM srs_states WHERE vocabulary_id = ?", id); err != nil {
-		return fmt.Errorf("reset SRS state: %w", err)
-	}
-	return resetLeechStateTx(ctx, tx, id, now)
+	return progress.MoveToLessonsInTx(ctx, tx, id, now)
 }
 
 func (s *Store) QueueMinedForLessonInTx(ctx context.Context, tx *sql.Tx, id int64, now time.Time) error {
@@ -307,7 +299,7 @@ func (s *Store) QueueMinedForLessonInTx(ctx context.Context, tx *sql.Tx, id int6
 	if err := abandonActiveStudy(ctx, tx, id, unixNow); err != nil {
 		return err
 	}
-	if err := resetLeechStateTx(ctx, tx, id, unixNow); err != nil {
+	if err := progress.ResetLeechInTx(ctx, tx, id, unixNow); err != nil {
 		return err
 	}
 	if _, err := tx.ExecContext(ctx, `
@@ -319,29 +311,6 @@ func (s *Store) QueueMinedForLessonInTx(ctx context.Context, tx *sql.Tx, id int6
 	}
 	if _, err := tx.ExecContext(ctx, "DELETE FROM srs_states WHERE vocabulary_id = ?", id); err != nil {
 		return fmt.Errorf("clear mined vocabulary progress: %w", err)
-	}
-	return nil
-}
-
-func resetLeechStateTx(ctx context.Context, tx *sql.Tx, vocabularyID, now int64) error {
-	_, err := tx.ExecContext(ctx, `
-		UPDATE leech_states
-		SET failures_toward_leech = 0,
-		    active = 0,
-		    marked_at = NULL,
-		    failures_since_mark = 0,
-		    correct_streak = 0,
-		    auto_suspended_at = NULL,
-		    cleared_at = CASE WHEN ever_leech = 1 THEN ? ELSE cleared_at END,
-		    reset_after_result_id = COALESCE((
-		        SELECT MAX(rr.id)
-		        FROM review_results rr
-		        JOIN review_session_items rsi ON rsi.id = rr.session_item_id
-		        WHERE rsi.vocabulary_id = ?
-		    ), 0)
-		WHERE vocabulary_id = ?`, now, vocabularyID, vocabularyID)
-	if err != nil {
-		return fmt.Errorf("reset leech state: %w", err)
 	}
 	return nil
 }

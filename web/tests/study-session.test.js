@@ -36,6 +36,8 @@ test("maps correction keys to review recovery actions", () => {
   assert.equal(reviewCorrectionKeyboardAction({ key: "s" }), "synonym");
   assert.equal(reviewCorrectionKeyboardAction({ key: "m" }), "mark-correct");
   assert.equal(reviewCorrectionKeyboardAction({ key: "z" }), "undo");
+  assert.equal(reviewCorrectionKeyboardAction({ key: "l" }), "lessons");
+  assert.equal(reviewCorrectionKeyboardAction({ key: "r" }), "reset");
   assert.equal(reviewCorrectionKeyboardAction({ key: "Enter" }), "");
 });
 

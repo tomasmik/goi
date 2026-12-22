@@ -28,6 +28,7 @@ type reviewPreferences struct {
 	answerMode  string
 	reviewOrder string
 	cardOrder   string
+	clearMode   bool
 }
 
 type promptCard struct {
@@ -127,12 +128,13 @@ func (s *Store) reviewPreferences(ctx context.Context) (reviewPreferences, error
 		cardOrder:   cardOrderTogether,
 	}
 	err := s.db.QueryRowContext(ctx, `
-		SELECT retry_count, review_mode, review_order, review_card_order
+		SELECT retry_count, review_mode, review_order, review_card_order, clear_mode
 		FROM user_settings WHERE id = 1`).Scan(
 		&preferences.maxAttempts,
 		&preferences.answerMode,
 		&preferences.reviewOrder,
 		&preferences.cardOrder,
+		&preferences.clearMode,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
 		return preferences, nil
@@ -186,9 +188,10 @@ func (s *Store) startSessionWithPreferences(ctx context.Context, kind string, id
 		return 0, err
 	}
 	result, err := tx.ExecContext(ctx, `
-		INSERT INTO review_sessions (kind, status, max_attempts, lesson_session_id, answer_mode, card_order)
-		VALUES (?, 'active', ?, NULLIF(?, 0), ?, ?)`,
-		kind, preferences.maxAttempts, lessonSessionID, preferences.answerMode, preferences.cardOrder)
+		INSERT INTO review_sessions (kind, status, max_attempts, lesson_session_id, answer_mode, card_order, clear_mode)
+		VALUES (?, 'active', ?, NULLIF(?, 0), ?, ?, ?)`,
+		kind, preferences.maxAttempts, lessonSessionID, preferences.answerMode, preferences.cardOrder,
+		sqlvalue.BoolInt(kind == "normal" && preferences.clearMode))
 	if err != nil {
 		return 0, fmt.Errorf("insert %s study session: %w", kind, err)
 	}
